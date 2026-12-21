@@ -34,7 +34,7 @@ Status reflects the local prototype and tests on 2026-12-21. The supplied compet
 | CI tests and evaluation | Implemented | `.github/workflows/ci.yml` runs syntax, test, and evaluation checks |
 | Health and readiness routes | Implemented | `/health`, `/ready` |
 | Production HTTPS deployment and public MCP URL | Not completed | No hosting target or deployment credentials were provided |
-| Public GitHub repository | Not completed | Local Git repository exists. GitHub connector exposed no repository creation action or confirmed writable target, so no public push was made |
+| Public GitHub repository | Published | User-specified repository `chaitanya-maddala-236/Twiggy-Genie`; local databases and `.env` files are excluded. |
 | Alembic migrations | Not implemented | SQLAlchemy creates tables on startup. Migration history is needed before production schema changes |
 | Production rate limiting and structured observability | Not implemented | The evaluation-token endpoint is for local/automated testing and must be protected before public deployment |
 | Hosted LLM planner | Not implemented | Deterministic local agent runs without provider credentials. Evaluation cost is therefore $0 |

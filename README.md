@@ -130,7 +130,7 @@ The development hierarchy is a planning and review model. It is distinct from th
 ## Deployment and scope notes
 
 - `Dockerfile` and `docker-compose.yml` provide a reproducible local stack. Public deployment, HTTPS, managed secrets, monitoring, and an externally reachable MCP URL still need a hosting target and deployment credentials.
-- GitHub publishing is targeted to the public repository the user specified at [chaitanya-maddala-236/Twiggy-Genie](https://github.com/chaitanya-maddala-236/Twiggy-Genie). The repository and push permission were verified before upload. Runtime databases and `.env` files are excluded by `.gitignore`.
+- Published to the public repository the user specified at [chaitanya-maddala-236/Twiggy-Genie](https://github.com/chaitanya-maddala-236/Twiggy-Genie) on `main`. Runtime databases and `.env` files are excluded by `.gitignore`.
 - Database schema creation is handled by SQLAlchemy at startup. Alembic migration history, production rate limiting, structured observability, and CI deployment promotion are not implemented in this prototype.
 - Weather suggestions use Open-Meteo when reachable and fall back cleanly when unavailable. The location is the user's city center unless profile coordinates are provided.
 - Web Speech support depends on browser support and permissions. Voice controls do not grant permission automatically.
