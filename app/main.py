@@ -1,0 +1,458 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from datetime import datetime
+from contextlib import asynccontextmanager
+from datetime import timezone
+from pathlib import Path
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
+
+import httpx
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from . import commerce
+from .agent import handle_chat, localize_hinglish
+from .db import ApiToken, Order, OrderStatusEvent, SessionLocal, User, UserProfile, create_schema, get_session
+from .groups import add_group_item, checkout_group, create_group, get_group, join_group, remove_group_item
+from .mcp_server import mcp, mcp_app, mcp_user_id
+from .seed import seed_catalog
+from .security import create_user, issue_token, resolve_token, token_digest, verify_password
+
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB_DIR = ROOT / "web"
+bearer = HTTPBearer(auto_error=False)
+
+
+class EvalTokenRequest(BaseModel):
+    diet: Literal["veg", "jain", "eggetarian", "nonveg"]
+    allergens: list[str] = Field(default_factory=list)
+    city: str
+    budget: int = Field(default=500, ge=1, le=100000)
+
+
+class SignupRequest(BaseModel):
+    display_name: str = Field(min_length=1, max_length=120)
+    email: str
+    password: str = Field(min_length=8, max_length=200)
+    city: str
+    address: str = ""
+    diet: Literal["veg", "jain", "eggetarian", "nonveg"] = "veg"
+    allergens: list[str] = Field(default_factory=list)
+    budget: int = Field(default=500, ge=1, le=100000)
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+class LoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class ProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    display_name: str | None = None
+    city: str | None = None
+    address: str | None = None
+    diet: Literal["veg", "jain", "eggetarian", "nonveg"] | None = None
+    allergens: list[str] | None = None
+    budget: int | None = Field(default=None, ge=1, le=100000)
+    latitude: float | None = None
+    longitude: float | None = None
+
+
+class CartAddRequest(BaseModel):
+    dish_id: str
+    quantity: int = Field(ge=1, le=20)
+    max_total: int | None = Field(default=None, ge=1, le=100000)
+
+
+class CartQuantityRequest(BaseModel):
+    quantity: int = Field(ge=0, le=20)
+
+
+class ConfirmationRequest(BaseModel):
+    confirmation_id: str
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(min_length=1, max_length=4000)
+    session_id: str | None = None
+    language: Literal["en", "hinglish"] = "en"
+
+
+class GroupCreateRequest(BaseModel):
+    title: str = Field(default="Group order", max_length=120)
+
+
+class GroupJoinRequest(BaseModel):
+    pass
+
+
+class GroupItemRequest(BaseModel):
+    dish_id: str
+    quantity: int = Field(ge=1, le=20)
+
+
+def _iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc).isoformat().replace("+00:00", "Z")
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    create_schema()
+    with SessionLocal() as db:
+        count = db.query(commerce.Restaurant).count()
+    if count < 120:
+        seed_catalog()
+    async with mcp_app.router.lifespan_context(mcp_app):
+        yield
+
+
+app = FastAPI(title="Twiggy Genie", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[os.getenv("WEB_ORIGIN", "http://127.0.0.1:8000"), "http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Mcp-Session-Id", "Mcp-Protocol-Version"],
+)
+
+
+@app.middleware("http")
+async def authenticate_mcp(request: Request, call_next):
+    if request.url.path == "/mcp" or request.url.path.startswith("/mcp/"):
+        header = request.headers.get("authorization", "")
+        scheme, _, token = header.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            return Response(content=json.dumps({"error": {"code": "UNAUTHENTICATED", "message": "A bearer token is required."}}), status_code=401, media_type="application/json", headers={"WWW-Authenticate": "Bearer"})
+        with SessionLocal() as db:
+            user = resolve_token(db, token)
+        if user is None:
+            return Response(content=json.dumps({"error": {"code": "UNAUTHENTICATED", "message": "The bearer token is invalid or expired."}}), status_code=401, media_type="application/json", headers={"WWW-Authenticate": "Bearer"})
+        context_token = mcp_user_id.set(user.id)
+        try:
+            return await call_next(request)
+        finally:
+            mcp_user_id.reset(context_token)
+    return await call_next(request)
+
+
+def current_user(
+    request: Request,
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
+    db: Annotated[Session, Depends(get_session)],
+) -> User:
+    token = credentials.credentials if credentials else request.cookies.get("tg_session")
+    user = resolve_token(db, token)
+    if user is None:
+        raise HTTPException(status_code=401, detail="A valid bearer token is required.", headers={"WWW-Authenticate": "Bearer"})
+    return user
+
+
+def _auth_response(user: User, token: str, expires: datetime) -> dict:
+    return {"expires_at": _iso(expires), "user": commerce.profile_view(user)}
+
+
+def _set_session_cookie(response: Response, token: str, expires: datetime, request: Request) -> None:
+    max_age = max(60, int((expires - datetime.now(timezone.utc).replace(tzinfo=None)).total_seconds()))
+    response.set_cookie("tg_session", token, httponly=True, secure=request.url.scheme == "https", samesite="lax", max_age=max_age, path="/")
+
+
+@app.exception_handler(commerce.CommerceError)
+async def commerce_error_handler(_: Request, exc: commerce.CommerceError):
+    return Response(content=json.dumps({"error": {"code": exc.code, "message": exc.message}}), status_code=exc.status_code, media_type="application/json")
+
+
+@app.get("/health")
+def health():
+    return {"status": "ok", "service": "twiggy-genie"}
+
+
+@app.get("/ready")
+def ready(db: Annotated[Session, Depends(get_session)]):
+    db.query(commerce.Restaurant).limit(1).all()
+    return {"status": "ready", "database": "connected"}
+
+
+@app.post("/api/eval/token")
+def eval_token(payload: EvalTokenRequest, db: Annotated[Session, Depends(get_session)]):
+    _, token, _ = create_user(
+        db,
+        email=f"eval-{token_digest(os.urandom(24).hex())[:20]}@twiggy.local",
+        city=payload.city,
+        diet=payload.diet,
+        allergens=payload.allergens,
+        budget=payload.budget,
+    )
+    return {"token": token}
+
+
+@app.post("/api/auth/signup")
+def signup(payload: SignupRequest, request: Request, response: Response, db: Annotated[Session, Depends(get_session)]):
+    email = payload.email.strip().lower()
+    if db.scalar(select(User).where(User.email == email)):
+        raise HTTPException(status_code=409, detail="An account with that email already exists.")
+    user, token, expires = create_user(
+        db,
+        email=email,
+        password=payload.password,
+        display_name=payload.display_name,
+        city=payload.city,
+        diet=payload.diet,
+        allergens=payload.allergens,
+        budget=payload.budget,
+        address=payload.address,
+        latitude=payload.latitude,
+        longitude=payload.longitude,
+    )
+    _set_session_cookie(response, token, expires, request)
+    return _auth_response(user, token, expires)
+
+
+@app.post("/api/auth/login")
+def login(payload: LoginRequest, request: Request, response: Response, db: Annotated[Session, Depends(get_session)]):
+    user = db.scalar(select(User).where(User.email == payload.email.strip().lower()))
+    if not user or not user.password_hash or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Email or password was not accepted.")
+    token, expires = issue_token(db, user.id)
+    db.commit()
+    _set_session_cookie(response, token, expires, request)
+    return _auth_response(user, token, expires)
+
+
+@app.post("/api/auth/logout")
+def logout(response: Response, request: Request, user: Annotated[User, Depends(current_user)], credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)], db: Annotated[Session, Depends(get_session)]):
+    current_token = credentials.credentials if credentials else request.cookies.get("tg_session")
+    record = db.get(ApiToken, token_digest(current_token)) if current_token else None
+    if record and record.user_id == user.id:
+        db.delete(record)
+        db.commit()
+    response.delete_cookie("tg_session", path="/")
+    return {"success": True}
+
+
+@app.get("/api/profile")
+def read_profile(user: Annotated[User, Depends(current_user)]):
+    return commerce.profile_view(user)
+
+
+@app.patch("/api/profile")
+def update_profile(payload: ProfileUpdate, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    changes = payload.model_dump(exclude_unset=True)
+    if "display_name" in changes and changes["display_name"] is not None:
+        user.display_name = changes.pop("display_name")
+    profile_fields = {"city": "city", "address": "address", "diet": "diet", "allergens": "allergens", "budget": "budget_rupees", "latitude": "latitude", "longitude": "longitude"}
+    for key, value in changes.items():
+        if key in profile_fields and value is not None:
+            setattr(user.profile, profile_fields[key], [a.lower().strip() for a in value] if key == "allergens" else value)
+    db.commit()
+    return commerce.profile_view(user)
+
+
+@app.get("/api/restaurants")
+def restaurants(
+    user: Annotated[User, Depends(current_user)],
+    db: Annotated[Session, Depends(get_session)],
+    city: str | None = None,
+    cuisine: str | None = None,
+    min_rating: float | None = None,
+    max_eta_minutes: int | None = None,
+    limit: int = 20,
+):
+    return commerce.search_restaurants(db, user.id, city=city, cuisine=cuisine, min_rating=min_rating, max_eta_minutes=max_eta_minutes, limit=limit)
+
+
+@app.get("/api/restaurants/{restaurant_id}/menu")
+def menu(restaurant_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)], query: str | None = None, max_price: int | None = None, limit: int = 100):
+    return commerce.get_menu(db, user.id, restaurant_id, query_text=query, max_price=max_price, limit=limit)
+
+
+@app.get("/api/cart")
+def read_cart(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.serialize_cart(db, user.id)
+
+
+@app.post("/api/cart/items")
+def cart_add(payload: CartAddRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.add_to_cart(db, user.id, payload.dish_id, payload.quantity, payload.max_total)
+
+
+@app.delete("/api/cart/items/{dish_id}")
+def cart_remove(dish_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.remove_from_cart(db, user.id, dish_id)
+
+
+@app.patch("/api/cart/items/{dish_id}")
+def cart_quantity(dish_id: str, payload: CartQuantityRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.set_cart_quantity(db, user.id, dish_id, payload.quantity)
+
+
+@app.delete("/api/cart")
+def cart_clear(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.clear_cart(db, user.id)
+
+
+@app.post("/api/orders/preview")
+def order_preview(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.preview_order(db, user.id)
+
+
+@app.post("/api/orders")
+def order_place(payload: ConfirmationRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.place_order(db, user.id, payload.confirmation_id)
+
+
+@app.get("/api/orders/{order_id}")
+def order_track(order_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.get_order(db, user.id, order_id)
+
+
+@app.post("/api/orders/{order_id}/cancel")
+def order_cancel(order_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return commerce.cancel_order(db, user.id, order_id)
+
+
+@app.post("/api/groups")
+def group_create(payload: GroupCreateRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return create_group(db, user.id, payload.title)
+
+
+@app.post("/api/groups/{share_code}/join")
+def group_join(share_code: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return join_group(db, user.id, share_code)
+
+
+@app.get("/api/groups/{share_code}")
+def group_read(share_code: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return get_group(db, share_code, user.id)
+
+
+@app.post("/api/groups/{share_code}/items")
+def group_add(share_code: str, payload: GroupItemRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return add_group_item(db, user.id, share_code, payload.dish_id, payload.quantity)
+
+
+@app.delete("/api/groups/{share_code}/items/{dish_id}")
+def group_remove(share_code: str, dish_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return remove_group_item(db, user.id, share_code, dish_id)
+
+
+@app.post("/api/groups/{share_code}/checkout")
+def group_checkout(share_code: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return checkout_group(db, user.id, share_code)
+
+
+@app.get("/api/recommendations/context")
+def recommendation_context(user: Annotated[User, Depends(current_user)]):
+    now = datetime.now(ZoneInfo("Asia/Kolkata"))
+    hour = now.hour
+    if 5 <= hour < 11:
+        daypart, prompt = "morning", "Find a light breakfast"
+    elif 11 <= hour < 16:
+        daypart, prompt = "lunch", "Find a satisfying lunch"
+    elif 16 <= hour < 19:
+        daypart, prompt = "evening", "Find a spicy evening snack"
+    else:
+        daypart, prompt = "dinner", "Find a comforting dinner"
+    profile = user.profile
+    lat, lng = commerce.CITY_CENTERS.get(profile.city, commerce.CITY_CENTERS["Bengaluru"])
+    weather = {"available": False, "summary": "Weather data unavailable"}
+    try:
+        response = httpx.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={"latitude": lat, "longitude": lng, "current": "temperature_2m,precipitation,rain,weather_code", "timezone": "Asia/Kolkata"},
+            timeout=1.5,
+        )
+        response.raise_for_status()
+        current = response.json().get("current", {})
+        rain = float(current.get("rain", 0) or 0)
+        precipitation = float(current.get("precipitation", 0) or 0)
+        temperature = current.get("temperature_2m")
+        wet = rain > 0 or precipitation > 0
+        weather = {"available": True, "temperature_c": temperature, "raining": wet, "summary": f"{'Rain nearby' if wet else 'Dry weather'}{f', {temperature}°C' if temperature is not None else ''}"}
+        if wet:
+            prompt = "Find a warm, comforting meal"
+        elif temperature is not None and float(temperature) >= 33:
+            prompt = "Find a light, refreshing meal"
+    except (httpx.HTTPError, ValueError, KeyError):
+        pass
+    if profile.diet == "jain":
+        prompt += " that is Jain-friendly"
+    elif profile.diet == "veg":
+        prompt += " that is vegetarian"
+    return {"city": profile.city, "daypart": daypart, "weather": weather, "suggested_prompt": prompt, "as_of": now.isoformat()}
+
+
+@app.get("/api/orders")
+def order_history(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    orders = db.scalars(select(Order).where(Order.user_id == user.id).order_by(Order.created_at.desc()).limit(50)).all()
+    return {"orders": [commerce.get_order(db, user.id, order.public_id) for order in orders]}
+
+
+@app.post("/api/chat")
+def chat(payload: ChatRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    result = handle_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
+    if payload.language == "hinglish":
+        result["text"] = localize_hinglish(result.get("text", ""))
+
+    def stream():
+        for event in result.get("tool_calls", []):
+            yield f"event: trace\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+        text = result.get("text", "")
+        for index in range(0, len(text), 28):
+            yield f"event: token\ndata: {json.dumps({'text': text[index:index + 28]}, ensure_ascii=False)}\n\n"
+        yield f"event: done\ndata: {json.dumps(result, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/api/events/orders")
+async def order_events(request: Request, user: Annotated[User, Depends(current_user)]):
+    user_id = user.id
+
+    async def stream():
+        last_signature = ""
+        while not await request.is_disconnected():
+            with SessionLocal() as db:
+                orders = db.scalars(select(Order).where(Order.user_id == user_id).order_by(Order.created_at.desc()).limit(20)).all()
+                payload = []
+                for order in orders:
+                    latest_event = max(order.events, key=lambda event: event.created_at) if order.events else None
+                    payload.append({"order_id": order.public_id, "status": order.status, "updated_at": _iso(latest_event.created_at if latest_event else order.created_at)})
+            signature = json.dumps(payload, sort_keys=True)
+            if signature != last_signature:
+                last_signature = signature
+                yield f"event: orders\ndata: {signature}\n\n"
+            else:
+                yield ": keepalive\n\n"
+            await asyncio.sleep(3)
+
+    return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.get("/")
+def web_home():
+    return FileResponse(WEB_DIR / "index.html")
+
+
+if WEB_DIR.exists():
+    app.mount("/static", StaticFiles(directory=WEB_DIR), name="static")
+
+# FastMCP exposes a Starlette app with the Streamable HTTP route. Its lifespan
+# is owned by the sub-app. The root mount is last so the REST routes stay first.
+app.mount("/", mcp_app, name="mcp-streamable-http")

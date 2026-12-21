@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#080b14" />
+  <title>Twiggy Genie — Food, on your terms</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=genie-choice-cards-5" />
+</head>
+<body>
+  <div class="ambient ambient-a" aria-hidden="true"></div>
+  <div class="ambient ambient-b" aria-hidden="true"></div>
+  <div class="app-shell">
+    <aside class="sidebar" aria-label="Main navigation">
+      <a class="brand" href="#" aria-label="Twiggy Genie home">
+        <span class="brand-mark">T<span>G</span></span>
+        <span class="brand-name">TWIGGY<span>GENIE</span></span>
+      </a>
+      <div class="sidebar-rule"></div>
+      <button class="nav-action active" id="new-chat" type="button"><span class="nav-icon">＋</span> New conversation</button>
+      <div class="nav-section-label">YOUR SPACE</div>
+      <button class="nav-item" id="orders-button" type="button"><span class="nav-icon">◷</span> Order history</button>
+      <button class="nav-item" id="profile-button" type="button"><span class="nav-icon">◈</span> Preferences</button>
+      <div class="sidebar-spacer"></div>
+      <div class="profile-card" id="profile-card">
+        <div class="profile-avatar" id="profile-avatar">G</div>
+        <div class="profile-copy"><strong id="profile-name">Guest mode</strong><span id="profile-city">Sign in to start</span></div>
+        <button class="tiny-button" id="auth-open" type="button" aria-label="Sign in">↗</button>
+      </div>
+      <div class="sidebar-foot"><span class="live-dot"></span> SYSTEM ONLINE <span class="foot-version">TG / 01</span></div>
+    </aside>
+
+    <main class="main-column">
+      <header class="topbar">
+        <div class="breadcrumb"><span class="breadcrumb-muted">GENIE</span><span class="slash">/</span><span id="topbar-title">NEW ORDER</span></div>
+        <div class="topbar-status"><span class="status-pulse"></span><span id="connection-label">AWAITING SESSION</span></div>
+        <button class="mobile-cart-button" id="mobile-cart-toggle" type="button">Cart <span id="mobile-cart-count">0</span></button>
+      </header>
+
+      <section class="chat-stage" aria-label="Genie conversation">
+        <div class="welcome-block" id="welcome-block">
+          <div class="hero-copy">
+            <div class="eyebrow"><span class="eyebrow-line"></span> YOUR FOOD, DECODED</div>
+            <h1>Cravings have<br /><span class="headline-glow">a new language.</span></h1>
+            <p class="welcome-copy">Every craving begins a journey. Tell Genie what you want, and it will check your preferences, find a match, and prepare the order for your approval.</p>
+            <div class="landing-actions" id="landing-actions" hidden>
+              <button class="landing-demo-button" id="landing-demo" type="button"><span>TRY THE FULL ORDER FLOW</span><strong>Launch a demo order <b>↗</b></strong></button>
+              <button class="landing-signin-button" id="landing-signin" type="button">Sign in</button>
+            </div>
+            <div class="journey-rail" id="journey-rail" aria-label="Your order journey">
+              <div class="journey-step active" data-journey-step="craving"><b>01</b><span>Craving</span></div>
+              <div class="journey-step" data-journey-step="discovery"><b>02</b><span>Discover</span></div>
+              <div class="journey-step" data-journey-step="choice"><b>03</b><span>Choose</span></div>
+              <div class="journey-step" data-journey-step="checkout"><b>04</b><span>Prepare</span></div>
+              <div class="journey-step" data-journey-step="delivery"><b>05</b><span>Deliver</span></div>
+            </div>
+            <div class="suggestion-grid" aria-label="Suggested requests">
+              <button class="suggestion-chip" type="button" data-prompt="Find a South Indian breakfast under ₹300">☼ <span>Breakfast · dosa or idli</span></button>
+              <button class="suggestion-chip" type="button" data-prompt="Find a vegetarian lunch under ₹350">◈ <span>Lunch · thali under ₹350</span></button>
+              <button class="suggestion-chip" type="button" data-prompt="Find a spicy vegetarian dinner under ₹500">✦ <span>Dinner · spicy veg under ₹500</span></button>
+              <button class="suggestion-chip" type="button" data-prompt="Find an Indian dessert under ₹200 with no peanuts">⌁ <span>Sweets · no peanuts</span></button>
+            </div>
+          </div>
+          <div class="hero-art" aria-hidden="true">
+            <span class="hero-orbit orbit-one"></span><span class="hero-orbit orbit-two"></span>
+            <img src="/static/assets/craving-hero.png" alt="" fetchpriority="high" />
+            <span class="hero-art-caption">01 / THE CRAVING</span>
+          </div>
+        </div>
+        <div class="message-list" id="message-list" aria-live="polite"></div>
+        <div class="composer-wrap">
+          <form class="composer" id="chat-form">
+            <label class="sr-only" for="chat-input">Message Genie</label>
+            <textarea id="chat-input" rows="1" placeholder="Tell Genie what you’re craving…" maxlength="4000" disabled></textarea>
+            <div class="composer-footer">
+              <div class="composer-tools">
+                <button class="voice-button" id="voice-input" type="button" disabled title="Speak your request" aria-label="Speak your request">🎙</button>
+                <label class="voice-output-label" title="Prefers a warm Indian female voice when one is available on your device"><input type="checkbox" id="voice-output" /> Speak replies</label>
+                <label class="language-label" for="language-select">LANG</label>
+                <select id="language-select" aria-label="Response language"><option value="en">EN</option><option value="hinglish">Hinglish</option></select>
+                <span class="composer-hints"><span class="hint-key">↵</span> Send <span class="hint-separator">·</span> Safety checks stay on</span>
+              </div>
+              <button class="send-button" id="send-button" type="submit" disabled><span>Send request</span><span class="send-arrow">↗</span></button>
+            </div>
+            <div class="voice-capability-note" id="voice-capability-note" role="status" aria-live="polite" hidden></div>
+          </form>
+          <div class="composer-note">Genie checks every item before it reaches your cart. Orders are placed only after your confirmation.</div>
+        </div>
+      </section>
+    </main>
+
+    <aside class="cart-panel" id="cart-panel" aria-label="Live cart">
+      <div class="panel-heading">
+        <div><div class="panel-kicker">LIVE SESSION</div><h2>Order stack <span class="cart-count" id="cart-count">0</span></h2></div>
+        <div class="panel-heading-actions">
+          <button class="icon-button cart-close-button" id="cart-close" type="button" title="Close cart" aria-label="Close cart">×</button>
+          <button class="icon-button" id="cart-refresh" type="button" title="Refresh cart" aria-label="Refresh cart">↻</button>
+        </div>
+      </div>
+      <div class="cart-restaurant" id="cart-restaurant"><span class="restaurant-pip"></span><span>Waiting for a selection</span></div>
+      <div class="cart-items" id="cart-items"><div class="cart-empty"><img class="empty-genie" src="/static/assets/genie-companion.png" alt="" /><strong>Your cart is clear</strong><span>Tell Genie what sounds good and your meal will appear here.</span></div></div>
+      <div class="cart-lower">
+        <div class="cart-eta-row"><span>EST. ARRIVAL</span><strong id="cart-eta">—</strong></div>
+        <div class="cart-total"><span>Subtotal</span><strong id="cart-subtotal">₹0</strong></div>
+        <div class="cart-total total-main"><span>Total</span><strong id="cart-total">₹0</strong></div>
+        <div class="budget-meter"><span class="budget-label">PROFILE BUDGET</span><span class="budget-value" id="budget-value">—</span></div>
+        <div class="cart-warning" id="cart-warning" hidden></div>
+        <button class="preview-button" id="preview-button" type="button" disabled><span>Review order</span><span>↗</span></button>
+        <button class="clear-button" id="clear-cart" type="button" disabled>Clear cart</button>
+        <button class="group-button" id="group-open" type="button">＋ Create or join a group</button>
+      </div>
+    </aside>
+  </div>
+
+  <div class="modal-backdrop" id="auth-modal" hidden>
+    <section class="modal-card" role="dialog" aria-modal="true" aria-labelledby="auth-title">
+      <button class="modal-close" data-close-modal type="button" aria-label="Close">×</button>
+      <div class="eyebrow"><span class="eyebrow-line"></span> SECURE SESSION</div>
+      <h2 id="auth-title">Welcome to<br /><span class="headline-glow">your food feed.</span></h2>
+      <div class="auth-tabs"><button class="auth-tab selected" id="login-tab" type="button">Sign in</button><button class="auth-tab" id="signup-tab" type="button">Create account</button></div>
+      <form id="auth-form" class="auth-form">
+        <label id="name-field" hidden>Display name<input name="display_name" autocomplete="name" /></label>
+        <label>Email<input name="email" type="email" required autocomplete="email" /></label>
+        <label>Password<input name="password" type="password" required minlength="8" autocomplete="current-password" /></label>
+        <div class="signup-fields" id="signup-fields" hidden>
+          <label>City<select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label>
+          <label>Delivery address<input name="address" autocomplete="street-address" placeholder="Street and area" /></label>
+          <label>Diet preference<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">No restriction</option></select></label>
+          <label>Default budget in ₹<input name="budget" type="number" min="1" value="500" /></label>
+          <label>Allergens, comma separated<input name="allergens" placeholder="peanut, dairy" /></label>
+        </div>
+        <div class="form-error" id="auth-error" role="alert"></div>
+        <button class="preview-button auth-submit" type="submit"><span id="auth-submit-label">Sign in</span><span>↗</span></button>
+      </form>
+      <div class="auth-divider"><span></span> or use a local demo profile <span></span></div>
+      <button class="demo-button" id="demo-button" type="button">Launch demo session <span>↗</span></button>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="profile-modal" hidden>
+    <section class="modal-card compact-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
+      <button class="modal-close" data-close-modal type="button" aria-label="Close">×</button>
+      <div class="eyebrow"><span class="eyebrow-line"></span> YOUR SAFETY PROFILE</div>
+      <h2 id="profile-title">Preferences</h2>
+      <div class="profile-summary" id="profile-summary"></div>
+      <form class="profile-edit-form" id="profile-edit-form" hidden>
+        <label>City<select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label>
+        <label>Delivery address<input name="address" autocomplete="street-address" /></label>
+        <label>Diet preference<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">No restriction</option></select></label>
+        <label>Default budget in ₹<input name="budget" type="number" min="1" /></label>
+        <label>Allergens, comma separated<input name="allergens" /></label>
+        <button class="preview-button" type="submit"><span>Save preferences</span><span>↗</span></button>
+      </form>
+      <button class="demo-button" id="edit-profile-button" type="button">Edit preferences <span>↗</span></button>
+      <button class="clear-button signout-button" id="signout-button" type="button">Sign out</button>
+    </section>
+  </div>
+
+  <div class="modal-backdrop" id="group-modal" hidden>
+    <section class="modal-card group-modal" role="dialog" aria-modal="true" aria-labelledby="group-title">
+      <button class="modal-close" data-close-modal type="button" aria-label="Close">×</button>
+      <div class="eyebrow"><span class="eyebrow-line"></span> SHARED TABLE</div>
+      <h2 id="group-title">Group order</h2>
+      <div class="group-start-row"><button class="demo-button" id="group-create" type="button">Create share link <span>↗</span></button></div>
+      <div class="group-join-row"><label for="group-code">Join with code</label><div><input id="group-code" placeholder="ENTER CODE" maxlength="16" /><button id="group-join" type="button">Join</button></div></div>
+      <div id="group-content" class="group-content" hidden>
+        <div class="group-link-row"><span id="group-code-label"></span><button id="group-copy" type="button">Copy link</button></div>
+        <div class="group-members" id="group-members"></div>
+        <div class="group-restaurant-select"><label for="group-restaurant-select">Restaurant</label><select id="group-restaurant-select"></select></div>
+        <div class="group-menu" id="group-menu"></div>
+        <div class="group-total-row"><span>Shared total</span><strong id="group-total">₹0</strong></div>
+        <div class="group-note">Each person can add items that satisfy their own dietary profile. The host reviews and confirms the combined order.</div>
+        <button class="preview-button" id="group-checkout" type="button"><span>Load group order to cart</span><span>↗</span></button>
+      </div>
+      <div class="form-error" id="group-error" role="alert"></div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js?v=genie-choice-cards-5" defer></script>
+</body>
+</html>

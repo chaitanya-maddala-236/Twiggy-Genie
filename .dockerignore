@@ -1,0 +1,10 @@
+.git
+.pytest_cache
+__pycache__
+*.py[cod]
+*.db
+*.sqlite
+.env
+.venv
+reports
+test-twiggy.db

@@ -1,0 +1,1018 @@
+const state = {
+  token: sessionStorage.getItem("tg_token"),
+  sessionId: sessionStorage.getItem("tg_session_id"),
+  profile: null,
+  authMode: "login",
+  language: localStorage.getItem("tg_language") || "en",
+  voiceOutput: localStorage.getItem("tg_voice_output") !== "false",
+  speechVoices: [],
+  currentGroup: null,
+  lastOrderStatuses: new Map(),
+  eventController: null,
+};
+
+const $ = (id) => document.getElementById(id);
+const money = (value) => `₹${Number(value || 0).toLocaleString("en-IN")}`;
+const ORDER_STEPS = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"];
+
+function setJourneyStage(stage) {
+  const stages = ["craving", "discovery", "choice", "checkout", "delivery"];
+  const active = stages.indexOf(stage);
+  document.body.dataset.journeyStage = stages[Math.max(0, active)];
+  document.querySelectorAll("[data-journey-step]").forEach((step, index) => {
+    step.classList.toggle("active", index === active);
+    step.classList.toggle("complete", active >= 0 && index < active);
+  });
+}
+
+async function api(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  if (state.token) headers.set("Authorization", `Bearer ${state.token}`);
+  if (options.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
+  const response = await fetch(path, { ...options, headers, credentials: "same-origin" });
+  const type = response.headers.get("content-type") || "";
+  const body = type.includes("application/json") ? await response.json() : await response.text();
+  if (!response.ok) {
+    const detail = body?.error?.message || body?.detail || `Request failed (${response.status})`;
+    const error = new Error(detail);
+    error.code = body?.error?.code;
+    error.status = response.status;
+    throw error;
+  }
+  return body;
+}
+
+function toast(message) {
+  const element = $("toast");
+  element.textContent = message;
+  element.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => element.classList.remove("show"), 2600);
+}
+
+function createMessage(role, text = "") {
+  const list = $("message-list");
+  $("welcome-block").hidden = true;
+  const wrapper = document.createElement("article");
+  wrapper.className = `message ${role}`;
+  const meta = document.createElement("div");
+  meta.className = "message-meta";
+  meta.textContent = role === "user" ? "YOU / NOW" : "GENIE / RESPONSE";
+  const bubble = document.createElement("div");
+  bubble.className = "bubble";
+  bubble.textContent = text;
+  wrapper.append(meta, bubble);
+  list.append(wrapper);
+  list.scrollTop = list.scrollHeight;
+  return { wrapper, bubble };
+}
+
+function appendToolTrace(wrapper, calls) {
+  if (!calls?.length) return;
+  let trace = wrapper.querySelector(".tool-trace");
+  if (!trace) {
+    trace = document.createElement("div");
+    trace.className = "tool-trace";
+    trace.setAttribute("role", "status");
+    trace.setAttribute("aria-live", "polite");
+    const mark = document.createElement("span");
+    mark.className = "tool-summary-mark";
+    mark.setAttribute("aria-hidden", "true");
+    mark.textContent = "✦";
+    const copy = document.createElement("span");
+    copy.className = "tool-summary-copy";
+    trace.append(mark, copy);
+    wrapper.append(trace);
+  }
+  const completed = calls.filter((call) => call.status === "complete");
+  const menusChecked = completed.filter((call) => call.tool === "get_menu").length;
+  const copy = trace.querySelector(".tool-summary-copy");
+  if (menusChecked) {
+    copy.textContent = state.language === "hinglish"
+      ? `Genie ne ${menusChecked} restaurant menus check karke aapke liye match dhoonda.`
+      : `Genie checked ${menusChecked} restaurant menus for your match.`;
+  } else if (completed.some((call) => call.tool === "search_restaurants")) {
+    copy.textContent = state.language === "hinglish" ? "Genie aas-paas ke restaurants dekh raha hai." : "Genie is looking through nearby restaurants.";
+  } else if (completed.some((call) => call.tool === "preview_order")) {
+    copy.textContent = state.language === "hinglish" ? "Aapka order preview taiyaar hai." : "Your order preview is ready.";
+  } else if (completed.some((call) => call.tool === "track_order")) {
+    copy.textContent = state.language === "hinglish" ? "Genie ne order status check kiya." : "Genie checked your order status.";
+  }
+}
+
+function dishArtFor(dish) {
+  const name = String(dish.name || "").toLowerCase();
+  if (/paneer\s+(butter\s+masala|curry)/.test(name)) return { src: "/static/assets/dish-paneer.png", label: "Illustrative paneer curry" };
+  if (/\bdosa\b/.test(name)) return { src: "/static/assets/dish-dosa.png", label: "Illustrative masala dosa" };
+  if (/chicken\s+(dum\s+)?biryani/.test(name)) return { src: "/static/assets/dish-chicken-biryani.png", label: "Illustrative chicken biryani" };
+  if (/\bbiryani\b/.test(name) && dish.veg_type === "veg") return { src: "/static/assets/dish-veg-biryani.png", label: "Illustrative vegetable biryani" };
+  return { src: "/static/assets/genie-companion.png", label: "" };
+}
+
+function appendRecommendation(wrapper, recommendation) {
+  if (!recommendation?.dish || !recommendation?.restaurant) return;
+  const card = document.createElement("div");
+  card.className = "recommendation-card";
+  const top = document.createElement("div");
+  top.className = "recommendation-topline";
+  const cuisine = document.createElement("span");
+  cuisine.textContent = recommendation.restaurant.cuisine || "RESTAURANT MATCH";
+  const rating = document.createElement("span");
+  rating.textContent = `${Number(recommendation.restaurant.rating || 0).toFixed(1)} ★`;
+  top.append(cuisine, rating);
+  const artwork = dishArtFor(recommendation.dish);
+  const artFrame = document.createElement("div");
+  artFrame.className = "recommendation-art";
+  const mascot = document.createElement("img");
+  mascot.className = "recommendation-art-image";
+  mascot.src = artwork.src;
+  mascot.alt = artwork.label;
+  if (!artwork.label) mascot.setAttribute("aria-hidden", "true");
+  const artLabel = document.createElement("span");
+  artLabel.className = "recommendation-art-label";
+  artLabel.textContent = artwork.label ? "CATEGORY ART" : "GENIE PICK";
+  artFrame.append(mascot, artLabel);
+  const dishName = document.createElement("strong");
+  dishName.className = "recommendation-dish";
+  dishName.textContent = recommendation.dish.name;
+  const restaurantName = document.createElement("div");
+  restaurantName.className = "recommendation-restaurant";
+  restaurantName.textContent = recommendation.restaurant.name;
+  const details = document.createElement("div");
+  details.className = "recommendation-details";
+  const badges = [
+    money(recommendation.dish.price_rupees),
+    `${recommendation.restaurant.eta_minutes} min ETA`,
+    `${recommendation.dish.veg_type}${recommendation.dish.jain_friendly ? " · Jain-friendly" : ""}`,
+    `Spice ${recommendation.dish.spice_level}/5`,
+    (recommendation.dish.allergens || []).length ? `Allergens: ${recommendation.dish.allergens.join(", ")}` : "No listed allergens",
+  ];
+  for (const value of badges) {
+    const badge = document.createElement("span");
+    badge.textContent = value;
+    details.append(badge);
+  }
+  card.append(artFrame, top, dishName, restaurantName, details);
+  wrapper.append(card);
+}
+
+function appendAlternatives(wrapper, alternatives) {
+  if (!alternatives?.length) return;
+  const section = document.createElement("section");
+  section.className = "alternative-picks";
+  const heading = document.createElement("div");
+  heading.className = "alternative-heading";
+  heading.innerHTML = "<span>MORE OPTIONS</span><span>Pick what sounds good</span>";
+  const list = document.createElement("div");
+  list.className = "alternative-list";
+  alternatives.forEach((option, index) => {
+    if (!option?.dish || !option?.restaurant) return;
+    const button = document.createElement("button");
+    button.className = "alternative-pick";
+    button.type = "button";
+    const copy = document.createElement("span");
+    copy.className = "alternative-copy";
+    const name = document.createElement("strong");
+    name.textContent = option.dish.name;
+    const details = document.createElement("span");
+    details.textContent = `${option.restaurant.name} · ${money(option.dish.price_rupees)} · ${option.restaurant.eta_minutes} min`;
+    copy.append(name, details);
+    const action = document.createElement("span");
+    action.className = "alternative-action";
+    action.textContent = "Choose instead ↗";
+    button.append(copy, action);
+    button.addEventListener("click", () => {
+      section.querySelectorAll(".alternative-pick").forEach((choice) => { choice.disabled = true; });
+      action.textContent = "Switching…";
+      sendChat(`choose option ${index + 1} instead`);
+    });
+    list.append(button);
+  });
+  if (!list.childElementCount) return;
+  section.append(heading, list);
+  wrapper.append(section);
+}
+
+function appendPreview(wrapper, preview, source = "chat") {
+  if (!preview) return;
+  setJourneyStage("checkout");
+  const card = document.createElement("div");
+  card.className = "preview-card";
+  const mascot = document.createElement("img");
+  mascot.className = "preview-mascot";
+  mascot.src = "/static/assets/genie-companion.png";
+  mascot.alt = "Twiggy Genie beside your order preview";
+  card.append(mascot);
+  const title = document.createElement("div");
+  title.className = "preview-card-title";
+  title.innerHTML = "<span>ORDER PREVIEW</span><span>AWAITING APPROVAL</span>";
+  card.append(title);
+  const restaurant = document.createElement("div");
+  restaurant.className = "preview-line preview-restaurant";
+  restaurant.textContent = `${preview.restaurant?.name || "Restaurant"} · ${preview.eta_minutes || 0} min ETA`;
+  card.append(restaurant);
+  for (const item of preview.items || []) {
+    const line = document.createElement("div");
+    line.className = "preview-line";
+    const label = document.createElement("span");
+    label.textContent = `${item.quantity} × ${item.name}`;
+    const price = document.createElement("span");
+    price.textContent = money(item.line_total_rupees);
+    line.append(label, price);
+    card.append(line);
+  }
+  const subtotal = document.createElement("div");
+  subtotal.className = "preview-line";
+  subtotal.innerHTML = `<span>Subtotal</span><span>${money(preview.subtotal_rupees)}</span>`;
+  card.append(subtotal);
+  const charges = document.createElement("div");
+  charges.className = "preview-line";
+  charges.innerHTML = `<span>Additional charges</span><span>${money(preview.fees_rupees)}</span>`;
+  card.append(charges);
+  const address = document.createElement("div");
+  address.className = "preview-address";
+  address.textContent = `DELIVER TO · ${preview.delivery_address || "Address not set"}`;
+  card.append(address);
+  const total = document.createElement("div");
+  total.className = "preview-line preview-total";
+  total.innerHTML = `<span>Final total</span><strong>${money(preview.total_rupees)}</strong>`;
+  card.append(total);
+  const button = document.createElement("button");
+  button.className = "preview-button";
+  button.type = "button";
+  button.innerHTML = "<span>Confirm and place order</span><span>↗</span>";
+  let highValueApproved = false;
+  if (preview.total_rupees > 2000 && source === "cart") {
+    button.querySelector("span").textContent = "Approve high-value total";
+  }
+  button.addEventListener("click", async () => {
+    if (preview.total_rupees > 2000 && source === "cart" && !highValueApproved) {
+      highValueApproved = true;
+      button.querySelector("span").textContent = "Confirm and place order";
+      const note = document.createElement("div");
+      note.className = "group-note";
+      note.textContent = "High-value total approved. Review once more, then confirm placement.";
+      card.insertBefore(note, button);
+      return;
+    }
+    button.disabled = true;
+    try {
+      if (source === "chat") {
+        await sendChat("yes", { hideUserMessage: false });
+      } else {
+        const order = await api("/api/orders", { method: "POST", body: JSON.stringify({ confirmation_id: preview.confirmation_id }) });
+        appendOrderCard(wrapper, order);
+        await refreshCart();
+        toast(`Order ${order.order_id} placed`);
+      }
+    } catch (error) {
+      toast(error.message);
+      button.disabled = false;
+    }
+  });
+  card.append(button);
+  wrapper.append(card);
+  $("message-list").scrollTop = $("message-list").scrollHeight;
+}
+
+function appendOrderCard(wrapper, order) {
+  if (!order) return;
+  setJourneyStage("delivery");
+  const card = document.createElement("div");
+  card.className = "preview-card order-result-card";
+  card.dataset.orderId = order.order_id;
+  const title = document.createElement("div");
+  title.className = "preview-card-title";
+  title.innerHTML = "<span>ORDER TRACKING</span><span class=\"order-live-tag\">LIVE</span>";
+  const line = document.createElement("div");
+  line.className = "preview-line order-summary-line";
+  line.textContent = `${order.order_id} · ${money(order.total_rupees)}`;
+  const eta = document.createElement("div");
+  eta.className = "preview-line";
+  eta.textContent = `${order.restaurant?.name || "Restaurant"} · ETA ${order.eta_minutes} min`;
+  const journey = document.createElement("div");
+  journey.className = "order-journey";
+  journey.setAttribute("aria-label", `Order ${order.order_id} delivery progress`);
+  const art = document.createElement("div");
+  art.className = "order-journey-art";
+  const image = document.createElement("img");
+  image.alt = "";
+  image.setAttribute("aria-hidden", "true");
+  art.append(image);
+  const status = document.createElement("div");
+  status.className = "order-status-label";
+  const route = document.createElement("div");
+  route.className = "order-route";
+  route.setAttribute("role", "progressbar");
+  route.setAttribute("aria-label", "Order lifecycle progress");
+  route.setAttribute("aria-valuemin", "0");
+  route.setAttribute("aria-valuemax", "4");
+  const fill = document.createElement("div");
+  fill.className = "order-route-fill";
+  route.append(fill);
+  const steps = document.createElement("ol");
+  steps.className = "order-steps";
+  steps.setAttribute("aria-label", "Order status history");
+  for (const label of ["Placed", "Accepted", "Preparing", "On its way", "Delivered"]) {
+    const step = document.createElement("li");
+    step.textContent = label;
+    steps.append(step);
+  }
+  journey.append(art, status, route, steps);
+  const cancel = document.createElement("button");
+  cancel.className = "order-cancel-button";
+  cancel.type = "button";
+  cancel.textContent = "Cancel order";
+  cancel.addEventListener("click", async () => {
+    cancel.disabled = true;
+    try {
+      const result = await api(`/api/orders/${encodeURIComponent(order.order_id)}/cancel`, { method: "POST" });
+      updateOrderCardStatus(order.order_id, result.status);
+      state.lastOrderStatuses.set(order.order_id, result.status);
+      toast("Order cancelled");
+    } catch (error) {
+      toast(error.message);
+      cancel.disabled = false;
+    }
+  });
+  card.append(title, line, eta, journey, cancel);
+  wrapper.append(card);
+  updateOrderCardStatus(order.order_id, order.status);
+  state.lastOrderStatuses.set(order.order_id, order.status);
+}
+
+function updateOrderCardStatus(orderId, nextStatus) {
+  document.querySelectorAll(".order-result-card").forEach((card) => {
+    if (card.dataset.orderId !== orderId) return;
+    const journey = card.querySelector(".order-journey");
+    const image = card.querySelector(".order-journey-art img");
+    const status = card.querySelector(".order-status-label");
+    const steps = [...card.querySelectorAll(".order-steps li")];
+    const current = ORDER_STEPS.indexOf(nextStatus);
+    const active = nextStatus === "OUT_FOR_DELIVERY" || nextStatus === "DELIVERED";
+    journey.dataset.status = nextStatus;
+    journey.style.setProperty("--route-progress", `${Math.max(0, current) / 4 * 100}%`);
+    journey.querySelector(".order-route").setAttribute("aria-valuenow", String(Math.max(0, current)));
+    image.src = active ? "/static/assets/delivery-route.png" : "/static/assets/genie-companion.png";
+    image.alt = "";
+    status.textContent = nextStatus === "DELIVERED" ? "DELIVERED · YOUR MEAL HAS ARRIVED" : nextStatus === "CANCELLED" ? "ORDER CANCELLED" : String(nextStatus).replaceAll("_", " ");
+    steps.forEach((step, index) => {
+      step.classList.toggle("done", current >= index && current >= 0);
+      step.classList.toggle("current", current === index);
+      if (current === index) step.setAttribute("aria-current", "step");
+      else step.removeAttribute("aria-current");
+    });
+    if (nextStatus === "CANCELLED") steps.forEach((step) => step.classList.remove("current"));
+    const live = card.querySelector(".order-live-tag");
+    live.textContent = nextStatus === "DELIVERED" ? "ARRIVED" : nextStatus === "CANCELLED" ? "CANCELLED" : "LIVE";
+    const cancel = card.querySelector(".order-cancel-button");
+    cancel.hidden = !["PLACED", "ACCEPTED"].includes(nextStatus);
+  });
+}
+
+function renderCart(cart) {
+  if (!cart) return;
+  if (cart.items?.length && document.body.dataset.journeyStage !== "delivery") setJourneyStage("checkout");
+  const itemsHost = $("cart-items");
+  itemsHost.replaceChildren();
+  const items = cart.items || [];
+  const previousCount = Number($("cart-count").textContent || 0);
+  $("cart-count").textContent = String(items.reduce((sum, item) => sum + Number(item.quantity || 0), 0));
+  $("mobile-cart-count").textContent = $("cart-count").textContent;
+  if (previousCount !== Number($("cart-count").textContent)) {
+    $("cart-count").classList.remove("pop");
+    void $("cart-count").offsetWidth;
+    $("cart-count").classList.add("pop");
+  }
+  $("cart-restaurant").replaceChildren();
+  const pip = document.createElement("span");
+  pip.className = "restaurant-pip";
+  const restaurantName = document.createElement("span");
+  restaurantName.textContent = cart.restaurant?.name || "Waiting for a selection";
+  $("cart-restaurant").append(pip, restaurantName);
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "cart-empty";
+    empty.innerHTML = '<img class="empty-genie" src="/static/assets/genie-companion.png" alt="" /><strong>Your cart is clear</strong><span>Tell Genie what sounds good and your meal will appear here.</span>';
+    itemsHost.append(empty);
+  } else {
+    for (const item of items) {
+      const card = document.createElement("div");
+      card.className = "cart-item";
+      const head = document.createElement("div");
+      head.className = "cart-item-head";
+      const name = document.createElement("span");
+      name.className = "cart-item-name";
+      name.textContent = item.name;
+      const price = document.createElement("span");
+      price.className = "cart-item-price";
+      price.textContent = money(item.line_total_rupees);
+      head.append(name, price);
+      const meta = document.createElement("div");
+      meta.className = "cart-item-meta";
+      const counter = document.createElement("div");
+      counter.className = "quantity-controls";
+      const minus = document.createElement("button");
+      minus.type = "button";
+      minus.textContent = "−";
+      minus.setAttribute("aria-label", `Decrease ${item.name} quantity`);
+      const qty = document.createElement("span");
+      qty.className = "quantity-value";
+      qty.textContent = String(item.quantity);
+      const plus = document.createElement("button");
+      plus.type = "button";
+      plus.textContent = "+";
+      plus.setAttribute("aria-label", `Increase ${item.name} quantity`);
+      const updateQuantity = async (next) => {
+        try { renderCart(await api(`/api/cart/items/${encodeURIComponent(item.dish_id)}`, { method: "PATCH", body: JSON.stringify({ quantity: next }) })); }
+        catch (error) { toast(error.message); }
+      };
+      minus.addEventListener("click", () => updateQuantity(Math.max(0, item.quantity - 1)));
+      plus.addEventListener("click", () => updateQuantity(Math.min(20, item.quantity + 1)));
+      counter.append(minus, qty, plus);
+      const diet = document.createElement("span");
+      diet.className = "diet-indicator";
+      diet.textContent = item.eligible ? "✓ CHECKED" : "! REVIEW";
+      const remove = document.createElement("button");
+      remove.className = "remove-item";
+      remove.type = "button";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", `Remove ${item.name}`);
+      remove.addEventListener("click", async () => {
+        try { renderCart(await api(`/api/cart/items/${encodeURIComponent(item.dish_id)}`, { method: "DELETE" })); }
+        catch (error) { toast(error.message); }
+      });
+      meta.append(counter, diet, remove);
+      card.append(head, meta);
+      itemsHost.append(card);
+    }
+  }
+  $("cart-eta").textContent = items.length ? `${cart.eta_minutes} MIN` : "—";
+  $("cart-subtotal").textContent = money(cart.subtotal_rupees);
+  $("cart-total").textContent = money(cart.total_rupees);
+  $("budget-value").textContent = `${money(cart.budget_limit_rupees)} LIMIT`;
+  $("preview-button").disabled = !items.length || !cart.is_valid;
+  $("clear-cart").disabled = !items.length;
+  const warning = $("cart-warning");
+  warning.hidden = cart.is_valid || !items.length;
+  warning.textContent = items.length && !cart.is_valid ? "One or more items need review against your safety or budget settings." : "";
+}
+
+async function refreshCart() {
+  if (!state.profile) return;
+  try { renderCart(await api("/api/cart")); } catch (error) { if (error.status !== 401) toast(error.message); }
+}
+
+function showProfile(profile) {
+  state.profile = profile;
+  $("landing-actions").hidden = true;
+  $("chat-input").placeholder = "Tell Genie what you’re craving…";
+  $("profile-name").textContent = profile.display_name || "Genie user";
+  $("profile-city").textContent = `${profile.city} · ${profile.diet}`;
+  $("profile-avatar").textContent = (profile.display_name || "G").trim().slice(0, 1).toUpperCase();
+  $("connection-label").textContent = "PROFILE SYNCED";
+  $("chat-input").disabled = false;
+  $("send-button").disabled = false;
+  $("voice-input").disabled = !voiceRecognitionAvailable();
+  $("budget-value").textContent = `${money(profile.budget)} LIMIT`;
+  refreshCart();
+  loadContextSuggestion();
+  startOrderEvents();
+}
+
+async function loadProfile() {
+  try {
+    const profile = await api("/api/profile");
+    showProfile(profile);
+    $("auth-modal").hidden = true;
+    return true;
+  } catch {
+    $("connection-label").textContent = "AWAITING SESSION";
+    $("chat-input").disabled = true;
+    $("chat-input").placeholder = "Launch a demo or sign in to start ordering…";
+    $("send-button").disabled = true;
+    $("voice-input").disabled = true;
+    $("landing-actions").hidden = false;
+    return false;
+  }
+}
+
+function showAuth() { $("auth-modal").hidden = false; $("auth-error").textContent = ""; }
+function showGuestLanding() {
+  state.profile = null;
+  $("landing-actions").hidden = false;
+  $("chat-input").disabled = true;
+  $("chat-input").placeholder = "Launch a demo or sign in to start ordering…";
+  $("send-button").disabled = true;
+  $("voice-input").disabled = true;
+  $("connection-label").textContent = "AWAITING SESSION";
+}
+function showModal(id) { $(id).hidden = false; }
+function setAuthMode(mode) {
+  state.authMode = mode;
+  $("login-tab").classList.toggle("selected", mode === "login");
+  $("signup-tab").classList.toggle("selected", mode === "signup");
+  $("signup-fields").hidden = mode !== "signup";
+  $("name-field").hidden = mode !== "signup";
+  $("auth-submit-label").textContent = mode === "login" ? "Sign in" : "Create account";
+  $("auth-title").innerHTML = mode === "login" ? 'Welcome to<br /><span class="headline-glow">your food feed.</span>' : 'Create your<br /><span class="headline-glow">food profile.</span>';
+  $("auth-form").elements.password.autocomplete = mode === "login" ? "current-password" : "new-password";
+  $("auth-form").elements.password.minLength = mode === "login" ? 1 : 8;
+  $("auth-error").textContent = "";
+}
+
+async function sendChat(message, { hideUserMessage = false } = {}) {
+  if (!message.trim()) return;
+  if (!state.profile) { showAuth(); return; }
+  const requestStartedAt = performance.now();
+  setJourneyStage("discovery");
+  if (!hideUserMessage) createMessage("user", message);
+  $("chat-input").value = "";
+  $("send-button").disabled = true;
+  const { wrapper, bubble } = createMessage("assistant", "");
+  const thinking = document.createElement("span");
+  thinking.className = "thinking-indicator searching";
+  const thinkingArt = document.createElement("img");
+  thinkingArt.className = "thinking-avatar";
+  thinkingArt.src = "/static/assets/genie-companion.png";
+  thinkingArt.alt = "";
+  thinkingArt.setAttribute("aria-hidden", "true");
+  const thinkingCopy = document.createElement("span");
+  thinkingCopy.className = "thinking-copy";
+  const thinkingLabel = document.createElement("strong");
+  thinkingLabel.textContent = state.language === "hinglish" ? "Genie aapke liye sahi meal dhoondh raha hai" : "Genie is searching for a good meal match";
+  const dots = document.createElement("span");
+  dots.className = "thinking-dots";
+  dots.setAttribute("aria-hidden", "true");
+  dots.append(document.createElement("i"), document.createElement("i"), document.createElement("i"));
+  thinkingCopy.append(thinkingLabel, dots);
+  thinking.append(thinkingArt, thinkingCopy);
+  bubble.append(thinking);
+  $("connection-label").textContent = state.language === "hinglish" ? "GENIE SOCH RAHA HAI" : "GENIE THINKING";
+  const toolCalls = [];
+  let searchStarted = false;
+  let bufferedSearchText = "";
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (state.token) headers.Authorization = `Bearer ${state.token}`;
+    const response = await fetch("/api/chat", { method: "POST", headers, credentials: "same-origin", body: JSON.stringify({ message, session_id: state.sessionId, language: state.language }) });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new Error(body.error?.message || body.detail || `Request failed (${response.status})`);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let finalResult = null;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() || "";
+      for (const frame of frames) {
+        const eventLine = frame.split("\n").find((line) => line.startsWith("event: "));
+        const dataLine = frame.split("\n").find((line) => line.startsWith("data: "));
+        if (!eventLine || !dataLine) continue;
+        const eventName = eventLine.slice(7);
+        const data = JSON.parse(dataLine.slice(6));
+        if (eventName === "trace") {
+          toolCalls.push(data);
+          if (data.tool === "search_restaurants") {
+            searchStarted = true;
+            thinkingLabel.textContent = state.language === "hinglish" ? "Genie nearby restaurants dekh raha hai" : "Genie is searching nearby restaurants";
+          } else if (data.tool === "get_menu" && searchStarted) {
+            const menuCount = toolCalls.filter((call) => call.tool === "get_menu" && call.status === "complete").length;
+            thinkingLabel.textContent = state.language === "hinglish" ? `Genie menus compare kar raha hai · ${menuCount} check kiye` : `Genie is comparing restaurant menus · ${menuCount} checked`;
+          } else if (data.tool === "preview_order") {
+            thinkingLabel.textContent = state.language === "hinglish" ? "Genie aapka cart preview taiyaar kar raha hai" : "Genie is preparing your cart preview";
+          }
+          appendToolTrace(wrapper, toolCalls);
+        }
+        if (eventName === "token") {
+          if (searchStarted) {
+            bufferedSearchText += data.text;
+          } else {
+            thinking.remove();
+            bubble.textContent += data.text;
+            $("message-list").scrollTop = $("message-list").scrollHeight;
+          }
+        }
+        if (eventName === "done") finalResult = data;
+      }
+    }
+    if (finalResult) {
+      const hasSearchTrace = toolCalls.some((call) => call.tool === "search_restaurants");
+      if (hasSearchTrace) {
+        const remaining = Math.max(0, 3000 - (performance.now() - requestStartedAt));
+        if (remaining > 0) {
+          thinkingLabel.textContent = state.language === "hinglish" ? "Genie aapke liye best match chun raha hai" : "Genie is choosing the best verified match";
+          await new Promise((resolve) => setTimeout(resolve, remaining));
+        }
+        bubble.textContent = finalResult.text || bufferedSearchText;
+      }
+      thinking.remove();
+      state.sessionId = finalResult.session_id || state.sessionId;
+      if (state.sessionId) sessionStorage.setItem("tg_session_id", state.sessionId);
+      appendRecommendation(wrapper, finalResult.recommendation);
+      appendToolTrace(wrapper, finalResult.tool_calls || toolCalls);
+      appendAlternatives(wrapper, finalResult.alternatives);
+      if (finalResult.preview) appendPreview(wrapper, finalResult.preview, "chat");
+      if (finalResult.order) appendOrderCard(wrapper, finalResult.order);
+      else if (finalResult.recommendation) setJourneyStage("choice");
+      if (finalResult.cart) renderCart(finalResult.cart);
+      if (state.voiceOutput && finalResult.text) speak(finalResult.text);
+    }
+  } catch (error) {
+    thinking.remove();
+    bubble.textContent = `I hit a connection issue. ${error.message}`;
+  } finally {
+    $("connection-label").textContent = "PROFILE SYNCED";
+    $("send-button").disabled = !state.profile;
+    $("chat-input").focus();
+  }
+}
+
+function appendPreviewMessage(preview) {
+  const { wrapper, bubble } = createMessage("assistant", `Cart preview is ready. ${preview.requires_high_value_confirmation ? "This is above ₹2,000, so review the amount carefully." : "Review the items and total before placing the order."}`);
+  appendPreview(wrapper, preview, "cart");
+  renderCart({ ...preview, items: preview.items, restaurant: preview.restaurant, total_rupees: preview.total_rupees, subtotal_rupees: preview.subtotal_rupees, budget_limit_rupees: state.profile?.budget, is_valid: true });
+}
+
+async function reviewCart() {
+  try {
+    const preview = await api("/api/orders/preview", { method: "POST" });
+    appendPreviewMessage(preview);
+    $("cart-panel").classList.remove("open");
+  } catch (error) { toast(error.message); }
+}
+
+async function startOrderEvents() {
+  if (state.eventController) state.eventController.abort();
+  const controller = new AbortController();
+  state.eventController = controller;
+  const headers = {};
+  if (state.token) headers.Authorization = `Bearer ${state.token}`;
+  try {
+    const response = await fetch("/api/events/orders", { headers, credentials: "same-origin", signal: controller.signal });
+    if (!response.ok) return;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    while (!controller.signal.aborted) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split("\n\n");
+      buffer = frames.pop() || "";
+      for (const frame of frames) {
+        const dataLine = frame.split("\n").find((line) => line.startsWith("data: "));
+        if (!dataLine) continue;
+        let orders;
+        try { orders = JSON.parse(dataLine.slice(6)); } catch { continue; }
+        for (const order of orders) {
+          const previous = state.lastOrderStatuses.get(order.order_id);
+          state.lastOrderStatuses.set(order.order_id, order.status);
+          updateOrderCardStatus(order.order_id, order.status);
+          if (previous && previous !== order.status) {
+            const text = `Live update · order ${order.order_id} is now ${String(order.status).replaceAll("_", " ").toLowerCase()}.`;
+            createMessage("assistant", text);
+            if (state.voiceOutput) speak(text);
+          }
+        }
+      }
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") console.debug("Order event stream paused", error);
+  }
+}
+
+async function loadContextSuggestion() {
+  try {
+    const context = await api("/api/recommendations/context");
+    const grid = document.querySelector(".suggestion-grid");
+    if (!grid || grid.querySelector("[data-context-suggestion]")) return;
+    const button = document.createElement("button");
+    button.className = "suggestion-chip context-suggestion";
+    button.dataset.contextSuggestion = "true";
+    button.type = "button";
+    const weather = context.weather?.available ? ` · ${context.weather.summary}` : "";
+    const icon = context.weather?.raining ? "☂" : "◷";
+    button.append(document.createTextNode(`${icon} `));
+    const span = document.createElement("span");
+    span.textContent = `${context.suggested_prompt}${weather}`;
+    button.append(span);
+    button.addEventListener("click", () => sendChat(context.suggested_prompt));
+    grid.append(button);
+  } catch (error) { console.debug("Context suggestion unavailable", error); }
+}
+
+function voiceRecognitionAvailable() { return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition); }
+function refreshSpeechVoices() {
+  state.speechVoices = window.speechSynthesis?.getVoices?.() || [];
+  return state.speechVoices;
+}
+function preferredIndianFemaleVoice(voices) {
+  const femaleHints = /female|woman|swara|kalpana|heera|raveena|aditi|priya|veena|sangeeta|neerja|leela|manjula|shreya|kavya/i;
+  const maleHints = /male|man|hemant|ravi|aditya|rahul|arjun|guy/i;
+  const preferredLocale = state.language === "hinglish" ? "hi-in" : "en-in";
+  const score = (voice) => {
+    const locale = String(voice.lang || "").toLowerCase();
+    const name = String(voice.name || "");
+    let value = /^(?:hi|en)-in(?:-|$)/i.test(locale) ? 50 : 0;
+    if (locale.startsWith(preferredLocale)) value += 18;
+    if (femaleHints.test(name)) value += 100;
+    if (maleHints.test(name)) value -= 100;
+    return value;
+  };
+  const best = [...voices].sort((a, b) => score(b) - score(a))[0];
+  return best && score(best) > 0 ? best : null;
+}
+function updateVoiceCapabilityNotice() {
+  const unavailable = [];
+  if (!voiceRecognitionAvailable()) unavailable.push("Voice input is unavailable in this browser.");
+  if (!window.speechSynthesis) unavailable.push("Spoken replies are unavailable in this browser.");
+  const note = $("voice-capability-note");
+  note.textContent = unavailable.length ? `${unavailable.join(" ")} You can still type in English or Hinglish.` : "";
+  note.hidden = unavailable.length === 0;
+}
+async function speak(text) {
+  const synthesis = window.speechSynthesis;
+  if (!synthesis || !text) return;
+  synthesis.cancel();
+  let voices = refreshSpeechVoices();
+  if (!voices.length && synthesis.addEventListener) {
+    voices = await new Promise((resolve) => {
+      const finish = () => { clearTimeout(timeout); synthesis.removeEventListener("voiceschanged", onChange); resolve(refreshSpeechVoices()); };
+      const onChange = () => finish();
+      const timeout = setTimeout(finish, 900);
+      synthesis.addEventListener("voiceschanged", onChange, { once: true });
+    });
+  }
+  if (!state.voiceOutput) return;
+  const utterance = new SpeechSynthesisUtterance(text);
+  const voice = preferredIndianFemaleVoice(voices);
+  if (voice) { utterance.voice = voice; utterance.lang = voice.lang || (state.language === "hinglish" ? "hi-IN" : "en-IN"); }
+  else utterance.lang = state.language === "hinglish" ? "hi-IN" : "en-IN";
+  utterance.rate = 0.96;
+  utterance.pitch = 1.08;
+  utterance.volume = 1;
+  synthesis.speak(utterance);
+}
+
+function toggleVoiceInput() {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) { toast("Voice input is not supported in this browser."); return; }
+  if (state.recognition && state.listening) { state.recognition.stop(); return; }
+  const recognition = new Recognition();
+  state.recognition = recognition;
+  recognition.lang = state.language === "hinglish" ? "hi-IN" : "en-IN";
+  recognition.interimResults = true;
+  recognition.continuous = false;
+  recognition.onstart = () => { state.listening = true; $("voice-input").classList.add("listening"); $("voice-input").setAttribute("aria-label", "Stop voice input"); };
+  recognition.onresult = (event) => {
+    let transcript = "";
+    for (let i = event.resultIndex; i < event.results.length; i += 1) transcript += event.results[i][0].transcript;
+    $("chat-input").value = transcript;
+    $("chat-input").dispatchEvent(new Event("input"));
+  };
+  recognition.onerror = (event) => toast(`Voice input ${event.error || "failed"}`);
+  recognition.onend = () => { state.listening = false; $("voice-input").classList.remove("listening"); $("voice-input").setAttribute("aria-label", "Speak your request"); };
+  recognition.start();
+}
+
+async function openGroupModal() {
+  if (!state.profile) { showAuth(); return; }
+  showModal("group-modal");
+  $("group-error").textContent = "";
+  await loadRestaurantChoices();
+  const code = new URLSearchParams(location.search).get("group");
+  if (code) {
+    $("group-code").value = code;
+    try { state.currentGroup = await api(`/api/groups/${encodeURIComponent(code)}/join`, { method: "POST", body: "{}" }); renderGroup(); }
+    catch (error) { $("group-error").textContent = error.message; }
+  }
+}
+
+async function loadRestaurantChoices() {
+  try {
+    const result = await api("/api/restaurants?limit=50");
+    const select = $("group-restaurant-select");
+    const previous = state.currentGroup?.restaurant?.id;
+    select.replaceChildren();
+    for (const restaurant of result.restaurants || []) {
+      const option = document.createElement("option");
+      option.value = restaurant.id;
+      option.textContent = `${restaurant.name} · ${restaurant.cuisine} · ${restaurant.rating.toFixed(1)}★`;
+      select.append(option);
+    }
+    if (previous) select.value = previous;
+    select.onchange = loadGroupMenu;
+    if (state.currentGroup) await loadGroupMenu();
+  } catch (error) { $("group-error").textContent = error.message; }
+}
+
+function renderGroup() {
+  const group = state.currentGroup;
+  if (!group) return;
+  $("group-content").hidden = false;
+  $("group-code-label").textContent = `SHARE CODE · ${group.share_code}`;
+  $("group-total").textContent = money(group.total_rupees);
+  $("group-members").textContent = `${group.member_count} member${group.member_count === 1 ? "" : "s"} · ${(group.members || []).map((member) => member.display_name).join(", ")}`;
+  if (group.restaurant) $("group-restaurant-select").value = group.restaurant.id;
+}
+
+async function createGroup() {
+  try {
+    state.currentGroup = await api("/api/groups", { method: "POST", body: JSON.stringify({ title: "Group order" }) });
+    renderGroup();
+    await loadRestaurantChoices();
+    toast("Group share link created");
+  } catch (error) { $("group-error").textContent = error.message; }
+}
+
+async function joinGroup() {
+  const code = $("group-code").value.trim().toUpperCase();
+  if (!code) { $("group-error").textContent = "Enter a group code."; return; }
+  try {
+    state.currentGroup = await api(`/api/groups/${encodeURIComponent(code)}/join`, { method: "POST", body: "{}" });
+    renderGroup();
+    await loadRestaurantChoices();
+    history.replaceState({}, "", `/?group=${encodeURIComponent(code)}`);
+    toast("Joined the shared order");
+  } catch (error) { $("group-error").textContent = error.message; }
+}
+
+async function loadGroupMenu() {
+  if (!state.currentGroup || !$("group-restaurant-select").value) return;
+  const restaurantId = state.currentGroup.restaurant?.id || $("group-restaurant-select").value;
+  try {
+    const result = await api(`/api/restaurants/${encodeURIComponent(restaurantId)}/menu?limit=40`);
+    const host = $("group-menu");
+    host.replaceChildren();
+    for (const dish of result.dishes || []) {
+      if (!dish.eligible_for_profile) continue;
+      const row = document.createElement("div");
+      row.className = "group-menu-row";
+      const copy = document.createElement("div");
+      copy.className = "group-menu-copy";
+      const name = document.createElement("strong");
+      name.textContent = dish.name;
+      const meta = document.createElement("span");
+      meta.textContent = `${money(dish.price_rupees)} · spice ${dish.spice_level}/5 · ${dish.veg_type}`;
+      copy.append(name, meta);
+      const add = document.createElement("button");
+      add.type = "button";
+      add.textContent = "+ ADD";
+      add.addEventListener("click", async () => {
+        try {
+          state.currentGroup = await api(`/api/groups/${encodeURIComponent(state.currentGroup.share_code)}/items`, { method: "POST", body: JSON.stringify({ dish_id: dish.id, quantity: 1 }) });
+          renderGroup();
+          await loadGroupMenu();
+        } catch (error) { $("group-error").textContent = error.message; }
+      });
+      row.append(copy, add);
+      host.append(row);
+    }
+    renderGroup();
+  } catch (error) { $("group-error").textContent = error.message; }
+}
+
+async function checkoutGroup() {
+  if (!state.currentGroup) return;
+  try {
+    const result = await api(`/api/groups/${encodeURIComponent(state.currentGroup.share_code)}/checkout`, { method: "POST", body: "{}" });
+    renderCart(result.cart);
+    const preview = await api("/api/orders/preview", { method: "POST" });
+    appendPreviewMessage(preview);
+    $("group-modal").hidden = true;
+    toast("Group order loaded for host review");
+  } catch (error) { $("group-error").textContent = error.message; }
+}
+
+function showProfileModal() {
+  if (!state.profile) { showAuth(); return; }
+  const host = $("profile-summary");
+  host.replaceChildren();
+  const rows = [["CITY", state.profile.city], ["DIET", state.profile.diet], ["ALLERGENS", (state.profile.allergens || []).join(", ") || "None listed"], ["BUDGET", money(state.profile.budget)], ["ADDRESS", state.profile.address || "Not set"]];
+  for (const [label, value] of rows) {
+    const row = document.createElement("div"); row.className = "profile-row";
+    const left = document.createElement("span"); left.textContent = label;
+    const right = document.createElement("span"); right.textContent = value;
+    row.append(left, right); host.append(row);
+  }
+  showModal("profile-modal");
+}
+
+async function editProfile() {
+  const form = $("profile-edit-form");
+  form.elements.city.value = state.profile.city;
+  form.elements.address.value = state.profile.address || "";
+  form.elements.diet.value = state.profile.diet;
+  form.elements.budget.value = state.profile.budget;
+  form.elements.allergens.value = (state.profile.allergens || []).join(", ");
+  form.hidden = !form.hidden;
+}
+
+async function submitProfileEdit(event) {
+  event.preventDefault();
+  const data = Object.fromEntries(new FormData(event.currentTarget).entries());
+  data.budget = Number(data.budget);
+  data.allergens = String(data.allergens || "").split(",").map((value) => value.trim()).filter(Boolean);
+  try {
+    const profile = await api("/api/profile", { method: "PATCH", body: JSON.stringify(data) });
+    showProfile(profile);
+    showProfileModal();
+    toast("Preferences updated");
+  } catch (error) { toast(error.message); }
+}
+
+async function submitAuth(event) {
+  event.preventDefault();
+  const form = new FormData(event.currentTarget);
+  const data = Object.fromEntries(form.entries());
+  const path = state.authMode === "login" ? "/api/auth/login" : "/api/auth/signup";
+  if (state.authMode === "signup") {
+    data.budget = Number(data.budget || 500);
+    data.allergens = String(data.allergens || "").split(",").map((value) => value.trim()).filter(Boolean);
+  }
+  try {
+    const result = await api(path, { method: "POST", body: JSON.stringify(data) });
+    if (result.token) { state.token = result.token; sessionStorage.setItem("tg_token", result.token); }
+    state.profile = result.user;
+    showProfile(result.user);
+    $("auth-modal").hidden = true;
+    await tryJoinDeepLink();
+    toast(`Welcome, ${result.user.display_name}`);
+  } catch (error) { $("auth-error").textContent = error.message; }
+}
+
+async function launchDemo() {
+  try {
+    const result = await api("/api/eval/token", { method: "POST", body: JSON.stringify({ diet: "veg", allergens: ["peanut"], city: "Bengaluru", budget: 600 }) });
+    state.token = result.token;
+    sessionStorage.setItem("tg_token", result.token);
+    await loadProfile();
+    $("auth-modal").hidden = true;
+    await tryJoinDeepLink();
+    toast("Demo profile ready · peanut restriction on");
+  } catch (error) { $("auth-error").textContent = error.message; toast(error.message); }
+}
+
+async function tryJoinDeepLink() {
+  const code = new URLSearchParams(location.search).get("group");
+  if (!code || !state.profile) return;
+  try {
+    state.currentGroup = await api(`/api/groups/${encodeURIComponent(code)}/join`, { method: "POST", body: "{}" });
+    renderGroup(); showModal("group-modal"); await loadRestaurantChoices();
+  } catch (error) { toast(error.message); }
+}
+
+async function loadOrders() {
+  if (!state.profile) { showAuth(); return; }
+  try {
+    const response = await api("/api/orders");
+    const { wrapper } = createMessage("assistant", response.orders?.length ? `You have ${response.orders.length} recent order${response.orders.length === 1 ? "" : "s"}.` : "There are no orders in your history yet.");
+    for (const order of response.orders || []) appendOrderCard(wrapper, order);
+  } catch (error) { toast(error.message); }
+}
+
+$("auth-open").addEventListener("click", showAuth);
+$("landing-demo").addEventListener("click", launchDemo);
+$("landing-signin").addEventListener("click", showAuth);
+$("new-chat").addEventListener("click", () => { state.sessionId = null; sessionStorage.removeItem("tg_session_id"); $("message-list").replaceChildren(); $("welcome-block").hidden = false; $("topbar-title").textContent = "NEW ORDER"; setJourneyStage("craving"); });
+$("profile-button").addEventListener("click", showProfileModal);
+$("orders-button").addEventListener("click", loadOrders);
+$("login-tab").addEventListener("click", () => setAuthMode("login"));
+$("signup-tab").addEventListener("click", () => setAuthMode("signup"));
+$("auth-form").addEventListener("submit", submitAuth);
+$("demo-button").addEventListener("click", launchDemo);
+$("signout-button").addEventListener("click", async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch {} state.token = null; sessionStorage.removeItem("tg_token"); sessionStorage.removeItem("tg_session_id"); $("profile-modal").hidden = true; $("auth-modal").hidden = true; $("message-list").replaceChildren(); $("welcome-block").hidden = false; setJourneyStage("craving"); showGuestLanding(); });
+$("edit-profile-button").addEventListener("click", editProfile);
+$("profile-edit-form").addEventListener("submit", submitProfileEdit);
+$("chat-form").addEventListener("submit", (event) => { event.preventDefault(); sendChat($("chat-input").value); });
+$("chat-input").addEventListener("input", (event) => { event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`; $("send-button").disabled = !event.target.value.trim() || !state.profile; });
+$("chat-input").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("chat-form").requestSubmit(); } });
+document.querySelectorAll("[data-prompt]").forEach((button) => button.addEventListener("click", () => sendChat(button.dataset.prompt)));
+document.querySelectorAll("[data-close-modal]").forEach((button) => button.addEventListener("click", () => button.closest(".modal-backdrop").hidden = true));
+$("preview-button").addEventListener("click", reviewCart);
+$("cart-refresh").addEventListener("click", refreshCart);
+$("clear-cart").addEventListener("click", async () => { try { renderCart(await api("/api/cart", { method: "DELETE" })); toast("Cart cleared"); } catch (error) { toast(error.message); } });
+$("mobile-cart-toggle").addEventListener("click", () => $("cart-panel").classList.toggle("open"));
+$("cart-close").addEventListener("click", () => $("cart-panel").classList.remove("open"));
+$("language-select").value = state.language;
+$("voice-output").checked = state.voiceOutput;
+$("language-select").addEventListener("change", (event) => { state.language = event.target.value; localStorage.setItem("tg_language", state.language); });
+$("voice-output").addEventListener("change", (event) => { state.voiceOutput = event.target.checked; localStorage.setItem("tg_voice_output", String(state.voiceOutput)); });
+$("voice-input").addEventListener("click", toggleVoiceInput);
+refreshSpeechVoices();
+window.speechSynthesis?.addEventListener?.("voiceschanged", refreshSpeechVoices);
+updateVoiceCapabilityNotice();
+$("group-open").addEventListener("click", openGroupModal);
+$("group-create").addEventListener("click", createGroup);
+$("group-join").addEventListener("click", joinGroup);
+$("group-checkout").addEventListener("click", checkoutGroup);
+$("group-copy").addEventListener("click", async () => { if (!state.currentGroup) return; const url = `${location.origin}/?group=${encodeURIComponent(state.currentGroup.share_code)}`; try { await navigator.clipboard.writeText(url); toast("Group link copied"); } catch { prompt("Copy this group link", url); } });
+
+setJourneyStage("craving");
+loadProfile().then((ok) => { if (ok) tryJoinDeepLink(); else showGuestLanding(); });

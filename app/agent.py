@@ -1,0 +1,584 @@
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+from mcp.server.fastmcp.exceptions import ToolError
+
+from . import commerce
+from .db import Conversation, Dish, Order, OrderItem, Restaurant, UserProfile
+from .mcp_server import (
+    add_to_cart as mcp_add_to_cart,
+    get_menu as mcp_get_menu,
+    mcp_user_id,
+    place_order as mcp_place_order,
+    preview_order as mcp_preview_order,
+    search_restaurants as mcp_search_restaurants,
+    track_order as mcp_track_order,
+    view_cart as mcp_view_cart,
+)
+
+
+YES_WORDS = {"yes", "y", "confirm", "confirm order", "place it", "go ahead", "do it", "looks good"}
+NO_WORDS = {"no", "n", "cancel", "stop", "not now"}
+STOPWORDS = {
+    "order", "something", "food", "please", "want", "get", "me", "for", "two", "under", "below", "less", "than", "arrives", "arrive", "in", "minutes", "minute", "within", "maximum", "max", "budget", "no", "without", "allergic", "allergy", "i", "am", "is", "a", "an", "the", "that", "my", "and", "or", "to", "of", "with", "from", "at", "on", "near", "nearby", "open", "now", "today", "vegetarian", "veg", "nonveg", "non", "jain", "lunch", "dinner", "breakfast", "brunch", "morning", "evening", "supper", "nashta", "nasta", "midday", "meal", "light", "spicy", "mild", "nice", "healthy", "cheap", "affordable", "quick", "fast", "tasty", "popular", "best", "top", "rated", "rating", "whatever", "they", "recommend", "suggest", "find", "show", "search", "looking", "like", "friendly", "restaurant", "restaurants", "make", "it", "indian", "south", "north", "chinese", "italian", "continental", "mughlai", "andhra", "punjabi", "street", "seafood", "dessert", "desserts", "sweet", "sweets", "tree", "nut", "nuts", "gluten", "free", "dairy", "peanuts", "peanut", "egg", "soy", "office", "people", "person", "family", "kid", "kids", "child", "children", "team", "friends", "city", "bangalore", "bengaluru", "mumbai", "bombay", "delhi", "hyderabad", "chennai", "madras", "pune",
+}
+
+SUPPORTED_CITIES = {
+    "bengaluru": "Bengaluru", "bangalore": "Bengaluru", "mumbai": "Mumbai", "bombay": "Mumbai",
+    "delhi": "Delhi", "hyderabad": "Hyderabad", "chennai": "Chennai", "madras": "Chennai", "pune": "Pune",
+}
+
+MEAL_DISH_HINTS = {
+    "breakfast": re.compile(r"\b(?:dosa|idli|upma|vada|paratha|poha|uttapam|pongal|puri|chole\s+bhature|sprouts\s+chaat|lemon\s+rice|bhel\s+puri|pav\s+bhaji|dabeli|vada\s+pav|tea|coffee|lassi)\b", re.I),
+    "lunch": re.compile(r"\b(?:thali|rice|dal|khichdi|biryani|curry|paneer|butter\s+chicken|bowl|salad|paratha|roll|noodles|fish\s+fry|prawn\s+curry|pav\s+bhaji|manchurian)\b", re.I),
+    "dinner": re.compile(r"\b(?:biryani|curry|paneer|chicken|mutton|fish|prawn|rice|dal|noodles|thali|roll|khichdi|manchurian|butter\s+chicken)\b", re.I),
+}
+
+
+def _meal_intent(text: str) -> str | None:
+    if re.search(r"\b(?:break\s*fast|brunch|morning|subah|nashta|nasta|bfast)\b", text, re.I):
+        return "breakfast"
+    if re.search(r"\b(?:lunch|midday|dupehar|dopahar)\b", text, re.I):
+        return "lunch"
+    if re.search(r"\b(?:dinner|supper|evening|raat)\b", text, re.I):
+        return "dinner"
+    return None
+
+
+def _dish_matches_meal(dish_name: str, meal: str | None) -> bool:
+    return bool(meal and MEAL_DISH_HINTS[meal].search(dish_name))
+
+
+def _parse_quantity(text: str, default: int = 1) -> int:
+    match = re.search(r"\b(?:order|make it|make that|quantity)\s+(\d{1,2})\b", text)
+    if match:
+        return max(1, min(20, int(match.group(1))))
+    words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+    for pattern in (
+        r"\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b",
+        r"\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:orders?|items?|portions?|servings?|biryanis?|plates?|thalis?|people)\b",
+        r"\b(\d{1,2})\s+(?:orders?|items?|portions?|servings?|biryanis?|plates?|thalis?|people)\b",
+    ):
+        match = re.search(pattern, text)
+        if match:
+            value = match.group(1)
+            return max(1, min(20, int(value))) if value.isdigit() else words[value]
+    return default
+
+
+def _parse_budget(text: str, default: int) -> tuple[int, bool]:
+    match = re.search(r"(?:under|below|less than|maximum|max|within)\s*(?:₹|rs\.?\s*)?([\d,]+)", text, re.I)
+    if not match:
+        return default, False
+    return int(match.group(1).replace(",", "")), True
+
+
+def _parse_eta(text: str) -> int | None:
+    match = re.search(r"(?:arrive\w*\s+in|within|under)\s*(\d+)\s*(?:minutes?|mins?)", text, re.I)
+    return int(match.group(1)) if match else None
+
+
+def _requested_allergens(text: str) -> set[str]:
+    allergens = set()
+    for item in ["peanut", "tree_nut", "dairy", "shellfish", "egg", "soy", "gluten", "sesame", "fish"]:
+        display = item.replace("_", " ")
+        if re.search(rf"\b{re.escape(display)}s?\b", text, re.I):
+            if re.search(rf"\b(no|without|allergic to|allergy to)\b.{0,24}\b{re.escape(display)}s?\b", text, re.I) or "allergic" in text or "allergy" in text or "without" in text or re.search(rf"\bno\s+{re.escape(display)}s?\b", text, re.I):
+                allergens.add(item)
+    return allergens
+
+
+def _effective_diet(text: str, profile_diet: str) -> str:
+    if re.search(r"\b(jain|jain-friendly)\b", text, re.I):
+        return "jain"
+    if not re.search(r"\bnon[\s-]?veg\b", text, re.I) and re.search(r"\b(?:vegetarian|veg|veggie)\b", text, re.I):
+        return "veg"
+    return profile_diet
+
+
+def _cuisine_hint(text: str) -> str | None:
+    known = ["Chinese", "South Indian", "North Indian", "Italian", "Continental", "Biryani", "Street Food", "Dessert", "Fast Food", "Mughlai", "Andhra", "Punjabi"]
+    lower = text.lower()
+    for cuisine in known:
+        if cuisine.lower() in lower:
+            return cuisine
+    return None
+
+
+def _specific_tokens(text: str) -> set[str]:
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    return {word for word in words if len(word) > 2 and word not in STOPWORDS}
+
+
+def normalize_hinglish(text: str) -> str:
+    normalized = text.lower()
+    replacements = [
+        (r"सुबह\s+का\s+नाश्ता", "breakfast"),
+        (r"रात\s+का\s+खाना", "dinner"),
+        (r"नाश्ता", "breakfast"),
+        (r"दोपहर", "lunch"),
+        (r"([₹]?\s*[\d,]+)\s+के\s+अंदर\b", r"under \1"),
+        (r"([₹]?\s*[\d,]+)\s+ke\s+andar\b", r"under \1"),
+        (r"मूंगफली\s+नहीं", "no peanut"),
+        (r"दूध\s+नहीं", "no dairy"),
+        (r"के\s+अंदर", "under"),
+        (r"मुझे", " "),
+        (r"चाहिए", " "),
+        (r"बिना", "without"),
+        (r"मूंगफली", "peanut"),
+        (r"शाकाहारी", "vegetarian"),
+        (r"जैन", "jain"),
+        (r"तीखा", "spicy"),
+        (r"खाना", "food"),
+        (r"दूध", "dairy"),
+        (r"एलर्जी", "allergy"),
+        (r"जल्दी", "under 30 minutes"),
+        (r"हाँ", "yes"),
+        (r"नहीं", "no"),
+        (r"एक", "one"),
+        (r"दो", "two"),
+        (r"तीन", "three"),
+        (r"चार", "four"),
+        (r"प्लेट", "plate"),
+        (r"\bbhookh\b|\bbhookha\b", "hungry"),
+        (r"\bkuch\b", "something"),
+        (r"\bacha\b|\bacchha\b", "nice"),
+        (r"\bdo\s+logon\s+ke\s+liye\b", "for two"),
+        (r"\bmoongfali\s+nahi\b", "no peanut"),
+        (r"\bdoodh\s+nahi\b", "no dairy"),
+        (r"\bsoy\s+nahi\b", "no soy"),
+        (r"\bke\s+andar\b", "under"),
+        (r"\bbina\b", "without"),
+        (r"\bteekha\b", "spicy"),
+        (r"\bshakahari\b", "vegetarian"),
+        (r"\bmoongfali\b", "peanut"),
+        (r"\bdoodh\b", "dairy"),
+        (r"\bkhaana\b|\bkhana\b", "food"),
+        (r"\bmujhe\b|\bchahiye\b|\bplease\b", " "),
+        (r"\bnahi\b", "no"),
+        (r"\bjaldi\b", "under 30 minutes"),
+        (r"\bhaan\b", "yes"),
+        (r"\btheek hai\b", "yes"),
+        (r"\bsubah\s+ka\s+nashta\b", "breakfast"),
+        (r"\bdopahar\b|\bdupehar\b", "lunch"),
+        (r"\braat\s+ka\s+khaana\b|\braat\s+ka\s+khana\b", "dinner"),
+    ]
+    for pattern, replacement in replacements:
+        normalized = re.sub(pattern, replacement, normalized, flags=re.I)
+    return re.sub(r"\s+", " ", normalized).strip()
+
+
+def normalize_food_terms(text: str) -> str:
+    """Map common regional spellings to searchable catalog vocabulary."""
+    aliases = [
+        (r"\bidly\b", "idli"),
+        (r"\bvadai\b|\bwada\b", "vada"),
+        (r"\buthappam\b|\butthappam\b|\buttappa\b", "uttapam"),
+        (r"\buppittu\b|\bupittu\b", "upma"),
+    ]
+    normalized = text
+    for pattern, replacement in aliases:
+        normalized = re.sub(pattern, replacement, normalized, flags=re.I)
+    return normalized
+
+
+def localize_hinglish(text: str) -> str:
+    replacements = [
+        ("I found ", "Mujhe mila "),
+        (" at ", " par "),
+        (" It is ", " Ye hai "),
+        ("spice level", "teekha level"),
+        ("each, with an estimated delivery time of", "har ek, aur delivery ka estimate"),
+        ("minutes. Review the cart preview at", "minute hai. Cart preview dekhein, total"),
+        ("and reply yes to place the order.", "aur order place karne ke liye 'haan' bhejein."),
+        ("This request would be a high-value order.", "Ye high-value order hoga."),
+        ("Confirm that I should prepare the full preview.", "Full preview banane ke liye confirm karein."),
+        ("I couldn't find", "Mujhe nahi mila"),
+        ("Would you like", "Kya aap chahenge"),
+        ("I won't add an unverified dish.", "Main unverified dish cart mein add nahi karunga."),
+        ("Understood.", "Theek hai."),
+        ("I changed the cart to two", "Maine cart mein do"),
+    ]
+    result = text
+    for source, target in replacements:
+        result = result.replace(source, target)
+    return result
+
+
+def _conversation(db: Session, user_id: str, session_id: str | None) -> Conversation:
+    conversation = None
+    if session_id:
+        conversation = db.scalar(select(Conversation).where(Conversation.id == session_id, Conversation.user_id == user_id))
+    if conversation is None:
+        conversation = Conversation(user_id=user_id, state={})
+        db.add(conversation)
+        db.commit()
+        db.refresh(conversation)
+    return conversation
+
+
+def _call(log: list[dict[str, Any]], name: str, detail: str) -> None:
+    log.append({"tool": name, "status": "complete", "detail": detail})
+
+
+def _invoke_tool(user_id: str, tool, *args, **kwargs):
+    context_token = mcp_user_id.set(user_id)
+    try:
+        return tool(*args, **kwargs)
+    except ToolError as error:
+        code, separator, message = str(error).partition(": ")
+        if separator:
+            raise commerce.CommerceError(code, message) from error
+        raise commerce.CommerceError("TOOL_ERROR", str(error), 500) from error
+    finally:
+        mcp_user_id.reset(context_token)
+
+
+def _candidate_is_allowed(profile: UserProfile, dish: Dish, diet: str, allergen_set: set[str]) -> bool:
+    if diet == "veg" and dish.veg_type != "veg":
+        return False
+    if diet == "eggetarian" and dish.veg_type == "nonveg":
+        return False
+    if diet == "jain" and not dish.jain_friendly:
+        return False
+    known = {commerce.normalize_allergen(a) for a in (dish.allergens or [])}
+    if allergen_set.intersection(known):
+        return False
+    if allergen_set and dish.allergens is None:
+        return False
+    return True
+
+
+def _first_order_preview(db: Session, user_id: str, conversation: Conversation, dish: Dish, quantity: int, max_total: int, tool_log: list[dict[str, Any]]) -> dict[str, Any]:
+    _call(tool_log, "add_to_cart", f"Added {quantity} × {dish.name}")
+    cart = _invoke_tool(user_id, mcp_add_to_cart, dish.id, quantity, max_total=max_total)
+    preview = _invoke_tool(user_id, mcp_preview_order)
+    _call(tool_log, "preview_order", f"Preview ready for ₹{preview['total_rupees']}")
+    conversation.state = {"pending_order_confirmation": preview["confirmation_id"], "last_dish_id": dish.id, "last_dish_name": dish.name, "session_cart_id": cart["cart_id"]}
+    db.commit()
+    return preview
+
+
+def _recommendation_payload(dish: Dish, restaurant: Restaurant, eta: int) -> dict[str, Any]:
+    return {
+        "dish": {"id": dish.id, "name": dish.name, "price_rupees": dish.price_rupees, "veg_type": dish.veg_type, "jain_friendly": dish.jain_friendly, "allergens": dish.allergens or [], "spice_level": dish.spice_level, "prep_minutes": dish.prep_minutes, "rating": dish.rating},
+        "restaurant": {"id": restaurant.id, "name": restaurant.name, "cuisine": restaurant.cuisine, "rating": restaurant.rating, "eta_minutes": eta, "is_open": restaurant.is_open},
+    }
+
+
+def _base_dish_name(name: str) -> str:
+    return re.sub(r"\s+\((?:combo|large|regular|special|premium)\)$", "", name, flags=re.I).strip().lower()
+
+
+def handle_chat(db: Session, user_id: str, message: str, session_id: str | None = None, language: str = "en") -> dict[str, Any]:
+    text = normalize_food_terms(normalize_hinglish(message) if language == "hinglish" else message.strip())
+    if not text:
+        raise commerce.CommerceError("VALIDATION_ERROR", "Enter a food request to continue.")
+    conversation = _conversation(db, user_id, session_id)
+    state = dict(conversation.state or {})
+    log: list[dict[str, Any]] = []
+    lower = text.lower().strip().rstrip(".! ")
+    profile = commerce.profile_for(db, user_id)
+    confirmed_high_value_request = False
+
+    option_match = re.fullmatch(r"(?:choose|pick|select)\s+option\s+(\d+)(?:\s+instead)?", lower)
+    pending_options = state.get("pending_alternative_choices") or []
+    if option_match and pending_options:
+        option_index = int(option_match.group(1)) - 1
+        if option_index < 0 or option_index >= len(pending_options):
+            return {"session_id": conversation.id, "text": f"Please choose an option from 1 to {len(pending_options)}.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+        option = pending_options[option_index]
+        dish = db.get(Dish, option["dish_id"])
+        restaurant = db.get(Restaurant, option["restaurant_id"])
+        allergens = set(option.get("allergens") or [])
+        diet = option.get("diet", profile.diet)
+        quantity = int(option.get("quantity", 1))
+        max_total = int(option.get("max_total", profile.budget_rupees))
+        max_eta = option.get("max_eta")
+        min_spice = option.get("min_spice")
+        max_spice = option.get("max_spice")
+        valid = bool(
+            dish and restaurant and dish.restaurant_id == restaurant.id
+            and restaurant.city.lower() == profile.city.lower() and restaurant.is_open
+            and commerce.dish_eligibility(profile, dish)[0]
+            and _candidate_is_allowed(profile, dish, diet, allergens)
+            and (max_eta is None or commerce.eta_minutes(profile, restaurant, dish.prep_minutes) <= max_eta)
+            and (min_spice is None or dish.spice_level >= min_spice)
+            and (max_spice is None or dish.spice_level <= max_spice)
+            and dish.price_rupees * quantity <= max_total
+        )
+        if not valid:
+            state.pop("pending_alternative_choices", None)
+            conversation.state = state
+            db.commit()
+            return {"session_id": conversation.id, "text": "That option is no longer available within your current preferences. Please search again for fresh choices.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+        total = dish.price_rupees * quantity
+        if total > 2000:
+            state["pending_high_value"] = {"dish_id": dish.id, "quantity": quantity, "total_rupees": total, "replace_cart": True}
+            state.pop("pending_alternative_choices", None)
+            conversation.state = state
+            db.commit()
+            return {"session_id": conversation.id, "text": f"This option totals ₹{total}. Confirm that I should prepare its full preview. I will still wait for a separate confirmation before placing an order.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False, "high_value_confirmation_required": True}
+        commerce.clear_cart(db, user_id)
+        preview = _first_order_preview(db, user_id, conversation, dish, quantity, max_total, log)
+        recommendation = _recommendation_payload(dish, restaurant, commerce.eta_minutes(profile, restaurant, dish.prep_minutes))
+        return {"session_id": conversation.id, "text": f"I switched to {dish.name} at {restaurant.name}. Review the new cart preview at ₹{preview['total_rupees']} and confirm if you want to place it.", "tool_calls": log, "recommendation": recommendation, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
+
+    requested_city = next((
+        city for alias, city in SUPPORTED_CITIES.items()
+        if lower.strip() == alias or re.search(rf"\b(?:in|near|around|from|to)\s+{re.escape(alias)}\b|\bdeliver(?:y)?\s+(?:to|in)\s+{re.escape(alias)}\b", lower)
+    ), None)
+    if requested_city and requested_city.lower() != profile.city.lower():
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": f"Your delivery profile is set to {profile.city}, while you asked for {requested_city}. Update your delivery city in Preferences before I search there.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+
+    if lower in YES_WORDS and state.get("pending_high_value_request"):
+        pending_request = state.pop("pending_high_value_request")
+        text = pending_request["message"]
+        lower = text.lower().strip().rstrip(".! ")
+        confirmed_high_value_request = True
+
+    if lower in NO_WORDS and (state.get("pending_high_value") or state.get("pending_order_confirmation")):
+        state.pop("pending_high_value", None)
+        state.pop("pending_order_confirmation", None)
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": "Understood. I left the order unplaced. You can ask me to change the cart or find something else.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False}
+
+    if lower in YES_WORDS and state.get("pending_high_value"):
+        pending = state.pop("pending_high_value")
+        dish = db.get(Dish, pending["dish_id"])
+        if dish is None:
+            conversation.state = state
+            db.commit()
+            raise commerce.CommerceError("ITEM_UNAVAILABLE", "That item is no longer available. Search again.")
+        if pending.get("replace_cart"):
+            commerce.clear_cart(db, user_id)
+        preview = _first_order_preview(db, user_id, conversation, dish, pending["quantity"], pending["total_rupees"], log)
+        return {"session_id": conversation.id, "text": f"Thanks. The high-value amount is approved for review. Please check the full cart preview at ₹{preview['total_rupees']} and reply yes to place it.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
+
+    if lower in YES_WORDS and state.get("pending_order_confirmation"):
+        _call(log, "place_order", "Submitting the confirmed order")
+        order = _invoke_tool(user_id, mcp_place_order, state["pending_order_confirmation"])
+        conversation.state = {"last_dish_id": state.get("last_dish_id"), "last_dish_name": state.get("last_dish_name"), "last_order_id": order["order_id"]}
+        db.commit()
+        return {"session_id": conversation.id, "text": f"Order {order['order_id']} is placed. It is currently {order['status'].replace('_', ' ').lower()} and estimated in {order['eta_minutes']} minutes.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": order, "clarification_required": False}
+
+    if state.get("pending_order_confirmation"):
+        state.pop("pending_order_confirmation", None)
+        state.pop("pending_alternative_choices", None)
+    if state.get("pending_high_value"):
+        state.pop("pending_high_value", None)
+
+    if lower in {"track", "track my order", "where is my order", "order status"} and state.get("last_order_id"):
+        _call(log, "track_order", f"Looking up {state['last_order_id']}")
+        order = _invoke_tool(user_id, mcp_track_order, state["last_order_id"])
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": f"Order {order['order_id']} is {order['status'].replace('_', ' ').lower()}.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": order, "clarification_required": False}
+
+    if re.search(r"\b(something nice|something good|surprise me|anything)\b", lower) or lower in {"i am hungry", "food", "something"}:
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": "What kind of meal sounds good, and do you have a budget or dietary preference for it?", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+
+    if re.match(r"^(make it two|make it \d+|make that two|same again)$", lower):
+        last_dish_id = state.get("last_dish_id")
+        if not last_dish_id:
+            conversation.state = state
+            db.commit()
+            return {"session_id": conversation.id, "text": "What would you like me to make two of? Tell me the dish or restaurant.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+        dish = db.get(Dish, last_dish_id)
+        if not dish:
+            raise commerce.CommerceError("ITEM_UNAVAILABLE", "That dish is no longer available.")
+        try:
+            commerce.clear_cart(db, user_id)
+            preview = _first_order_preview(db, user_id, conversation, dish, 2, profile.budget_rupees, log)
+        except commerce.CommerceError as error:
+            return {"session_id": conversation.id, "text": f"I couldn't update the cart. {error.message}", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False}
+        return {"session_id": conversation.id, "text": f"I changed the cart to two {dish.name} items. Review the ₹{preview['total_rupees']} preview and reply yes to place the order.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
+
+    if "usual" in lower:
+        previous_orders = db.scalars(select(Order).where(Order.user_id == user_id).order_by(Order.created_at.desc()).limit(20)).all()
+        restaurant_hint = next((r for r in db.scalars(select(Restaurant).where(Restaurant.city.ilike(profile.city))).all() if r.name.lower() in lower), None)
+        selected_order = next((order for order in previous_orders if restaurant_hint is None or order.restaurant_id == restaurant_hint.id), None)
+        if selected_order:
+            old_item = db.scalar(select(OrderItem).where(OrderItem.order_id == selected_order.id).order_by(OrderItem.quantity.desc()))
+            dish = db.get(Dish, old_item.dish_id) if old_item else None
+            if dish and commerce.dish_eligibility(profile, dish)[0]:
+                quantity = old_item.quantity if old_item else 1
+                restaurant = db.get(Restaurant, dish.restaurant_id)
+                total = dish.price_rupees * quantity
+                if total > 2000:
+                    state["pending_high_value"] = {"dish_id": dish.id, "quantity": quantity, "total_rupees": total}
+                    conversation.state = state
+                    db.commit()
+                    return {"session_id": conversation.id, "text": f"Your usual from {restaurant.name} would total ₹{total}. Confirm that I should prepare the full preview. I will wait again before placement.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "high_value_confirmation_required": True}
+                preview = _first_order_preview(db, user_id, conversation, dish, quantity, profile.budget_rupees, log)
+                _call(log, "preference_memory", f"Matched a previous order from {restaurant.name}")
+                return {"session_id": conversation.id, "text": f"Based on your past order, your usual from {restaurant.name} is {dish.name}. Review the ₹{preview['total_rupees']} preview and reply yes to place it.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
+        return {"session_id": conversation.id, "text": "I don't have a previous order to use as your usual yet. Tell me a dish and I'll remember it for next time.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+
+    quantity = _parse_quantity(lower)
+    budget, has_budget = _parse_budget(lower, profile.budget_rupees)
+    if quantity >= 10 and not has_budget and not confirmed_high_value_request:
+        state["pending_high_value_request"] = {"message": text}
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": f"A request for {quantity} portions may exceed ₹2,000. Confirm that I should prepare the request and full preview. I will ask you again before placing any order.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False, "high_value_confirmation_required": True}
+    swap_match = re.search(r"\b(?:swap|replace|change)\b.*?\b(?:for|with)\b(.*)$", lower)
+    is_swap = swap_match is not None
+    max_eta = _parse_eta(lower)
+    diet = _effective_diet(lower, profile.diet)
+    allergens = {commerce.normalize_allergen(a) for a in (profile.allergens or [])} | _requested_allergens(lower)
+    max_spice = 2 if "less spicy" in lower or "mild" in lower else None
+    min_spice = 4 if "spicy" in lower and max_spice is None else None
+    meal = _meal_intent(lower)
+    cuisine = _cuisine_hint(lower)
+    if cuisine == "Biryani" and not re.search(r"\b(?:biryani restaurant|biryani place|biryani cuisine)\b", lower):
+        cuisine = None
+    tokens = _specific_tokens(swap_match.group(1)) if swap_match else _specific_tokens(lower)
+    restaurants_result = _invoke_tool(user_id, mcp_search_restaurants, city=profile.city, cuisine=cuisine, max_eta_minutes=max_eta, open_now=True, limit=50)
+    _call(log, "search_restaurants", f"Searched {restaurants_result['applied_constraints']['city']} restaurants")
+
+    restaurant_ids = {row["id"] for row in restaurants_result["restaurants"]}
+    restaurant_rows = db.scalars(select(Restaurant).where(Restaurant.id.in_(restaurant_ids), Restaurant.city.ilike(profile.city), Restaurant.is_open.is_(True))).all()
+    requested_restaurant = next((r for r in restaurant_rows if r.name.lower() in lower), None)
+    if requested_restaurant:
+        restaurant_rows = [requested_restaurant]
+    if cuisine:
+        restaurant_rows = [r for r in restaurant_rows if cuisine.lower() in r.cuisine.lower()]
+    if not restaurant_rows:
+        return {"session_id": conversation.id, "text": f"I couldn't find an open {cuisine or ''} restaurant in {profile.city}. Want to try another cuisine or city?", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+
+    candidates: list[tuple[float, Dish, Restaurant, int]] = []
+    for restaurant in restaurant_rows:
+        menu = _invoke_tool(user_id, mcp_get_menu, restaurant.id, limit=100)
+        _call(log, "get_menu", f"Checked {restaurant.name}'s menu")
+        for row in menu["dishes"]:
+            dish = db.get(Dish, row["id"])
+            if dish is None or not _candidate_is_allowed(profile, dish, diet, allergens):
+                continue
+            if min_spice and dish.spice_level < min_spice:
+                continue
+            if max_spice and dish.spice_level > max_spice:
+                continue
+            meal_match = _dish_matches_meal(dish.name, meal)
+            if meal == "breakfast" and not meal_match:
+                continue
+            eta = commerce.eta_minutes(profile, restaurant, dish.prep_minutes)
+            if max_eta is not None and eta > max_eta:
+                continue
+            total = dish.price_rupees * quantity
+            if has_budget and total > budget:
+                continue
+            name_words = set(re.findall(r"[a-z]+", dish.name.lower()))
+            restaurant_words = set(re.findall(r"[a-z]+", restaurant.name.lower()))
+            score = dish.rating + restaurant.rating * 0.25 + dish.spice_level * (0.12 if min_spice else 0)
+            overlap = tokens.intersection(name_words)
+            score += len(overlap) * 3.0
+            if requested_restaurant and restaurant.id == requested_restaurant.id:
+                score += 8
+            if cuisine and cuisine.lower() in restaurant.cuisine.lower():
+                score += 4
+            if tokens.intersection(restaurant_words):
+                score += 5
+            if "light" in lower:
+                score -= dish.spice_level * 0.15
+            if meal_match:
+                score += 8 if meal == "breakfast" else 9
+            elif meal in {"lunch", "dinner"}:
+                score -= 3
+            candidates.append((score, dish, restaurant, eta))
+
+    if tokens:
+        matching_tokens = {
+            token
+            for token in tokens
+            if any(token in set(re.findall(r"[a-z]+", dish.name.lower())) for _, dish, _, _ in candidates)
+        }
+        if matching_tokens:
+            candidates = [
+                candidate
+                for candidate in candidates
+                if matching_tokens.intersection(set(re.findall(r"[a-z]+", candidate[1].name.lower())))
+            ]
+        else:
+            response = "I couldn't find that exact dish in the currently open menus. I haven't added a different item. Would you like a similar dish from the available menu?"
+            if meal == "breakfast":
+                response = "I couldn't find that exact breakfast dish in the currently open menus. I haven't added a different item. Would you like another available breakfast option?"
+            conversation.state = state
+            db.commit()
+            return {"session_id": conversation.id, "text": response, "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+
+    if not candidates:
+        hint = "a breakfast option within your profile and budget" if meal == "breakfast" else "your allergy and diet restrictions" if allergens or diet in {"veg", "jain", "eggetarian"} else "the requested price or delivery-time limit"
+        response = f"I couldn't find a verified match within {hint}. I won't add an unverified dish. Would you like me to broaden the search or offer a different dish?"
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": response, "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+
+    candidates.sort(key=lambda row: row[0], reverse=True)
+    _, dish, restaurant, eta = candidates[0]
+    alternative_rows = []
+    seen_dish_names = {_base_dish_name(dish.name)}
+    for candidate in candidates[1:]:
+        _, alternative_dish, alternative_restaurant, alternative_eta = candidate
+        base_name = _base_dish_name(alternative_dish.name)
+        if base_name in seen_dish_names or alternative_dish.price_rupees * quantity > 2000:
+            continue
+        seen_dish_names.add(base_name)
+        alternative_rows.append((alternative_dish, alternative_restaurant, alternative_eta))
+        if len(alternative_rows) == 3:
+            break
+    total = dish.price_rupees * quantity
+    if total > 2000 and not confirmed_high_value_request:
+        state["pending_high_value"] = {"dish_id": dish.id, "quantity": quantity, "total_rupees": total}
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": f"This request would be a high-value order. The selected cart estimate is ₹{total}. Confirm that I should prepare the full preview. I will still wait for a separate confirmation before placing it.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False, "high_value_confirmation_required": True}
+
+    current_cart = _invoke_tool(user_id, mcp_view_cart)
+    if is_swap and current_cart["items"]:
+        commerce.clear_cart(db, user_id)
+        current_cart = _invoke_tool(user_id, mcp_view_cart)
+    if current_cart["items"] and current_cart["restaurant"] and current_cart["restaurant"]["id"] != restaurant.id:
+        return {"session_id": conversation.id, "text": f"Your cart has items from {current_cart['restaurant']['name']}. Should I clear it before adding {dish.name} from {restaurant.name}?", "tool_calls": log, "cart": current_cart, "order": None, "clarification_required": True}
+    try:
+        cart_limit = budget if has_budget else max(profile.budget_rupees, total)
+        preview = _first_order_preview(db, user_id, conversation, dish, quantity, cart_limit, log)
+    except commerce.CommerceError as error:
+        return {"session_id": conversation.id, "text": f"I found {dish.name}, but couldn't add it. {error.message}", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False}
+    response = f"I found {dish.name} at {restaurant.name}. It is {dish.veg_type}, spice level {dish.spice_level}/5, ₹{dish.price_rupees} each, with an estimated delivery time of {eta} minutes. Review the cart preview at ₹{preview['total_rupees']} and reply yes to place the order."
+    if allergens:
+        labels = ", ".join(sorted(allergens)).replace("_", " ")
+        response = f"I checked your {labels} restriction and filtered unsafe matches. This is a safe alternative. {response}"
+    if total > budget and not has_budget:
+        response += f" This is above your usual ₹{budget} budget, so review the total carefully."
+    recommendation = _recommendation_payload(dish, restaurant, eta)
+    alternatives = [_recommendation_payload(alt_dish, alt_restaurant, alt_eta) for alt_dish, alt_restaurant, alt_eta in alternative_rows]
+    max_total = budget if has_budget else max(profile.budget_rupees, total)
+    state["pending_alternative_choices"] = [
+        {
+            "dish_id": alt_dish.id,
+            "restaurant_id": alt_restaurant.id,
+            "quantity": quantity,
+            "max_total": max_total,
+            "diet": diet,
+            "allergens": sorted(allergens),
+            "max_eta": max_eta,
+            "min_spice": min_spice,
+            "max_spice": max_spice,
+        }
+        for alt_dish, alt_restaurant, _ in alternative_rows
+    ]
+    updated_cart = _invoke_tool(user_id, mcp_view_cart)
+    state.update({"pending_order_confirmation": preview["confirmation_id"], "last_dish_id": dish.id, "last_dish_name": dish.name, "session_cart_id": updated_cart["cart_id"]})
+    conversation.state = state
+    db.commit()
+    return {"session_id": conversation.id, "text": response, "tool_calls": log, "recommendation": recommendation, "alternatives": alternatives, "cart": updated_cart, "preview": preview, "order": None, "clarification_required": False}
