@@ -226,9 +226,12 @@ class GroupItem(Base):
     dish: Mapped[Dish] = relationship()
 
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./twiggy.db")
+DATABASE_URL = os.getenv("DATABASE_URL_POOLED") or os.getenv("DATABASE_URL", "sqlite:///./twiggy.db")
 _connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
-engine = create_engine(DATABASE_URL, connect_args=_connect_args, pool_pre_ping=True)
+_engine_options = {"connect_args": _connect_args, "pool_pre_ping": True}
+if not DATABASE_URL.startswith("sqlite"):
+    _engine_options.update(pool_size=2, max_overflow=3)
+engine = create_engine(DATABASE_URL, **_engine_options)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
