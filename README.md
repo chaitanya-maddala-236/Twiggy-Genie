@@ -60,6 +60,12 @@ docker compose up --build
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The Compose environment uses a local-only database password and should not be reused for deployment.
 
+## Vercel deployment
+
+Vercel runs the FastAPI app as a serverless function. Connect a managed PostgreSQL database before using signup, carts, or orders. Set its connection string as `DATABASE_URL` in the Vercel project settings. The app creates its schema and seeds the bundled catalog during startup when the database is empty. The Vercel configuration includes the web assets and catalog data in the function bundle.
+
+The local `app.worker` process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. This remains a simulated ordering prototype. Live Swiggy or Zomato menus, checkout, delivery dispatch, and provider tracking need the partner access described in [Provider integration readiness](PROVIDER_INTEGRATION.md). Public production use also needs deployment-grade abuse controls and monitoring.
+
 ## MCP setup
 
 The endpoint is `http://127.0.0.1:8000/mcp`. Issue a test bearer token with:

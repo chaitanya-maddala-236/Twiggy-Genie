@@ -1,0 +1,9 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app/main.py": {
+      "includeFiles": "{web/**,data/source/twiggy_genie_v1/**}",
+      "excludeFiles": "{tests/**,reports/**,.pytest_cache/**,*.db,*.sqlite}"
+    }
+  }
+}

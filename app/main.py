@@ -319,6 +319,7 @@ def order_place(payload: ConfirmationRequest, user: Annotated[User, Depends(curr
 
 @app.get("/api/orders/{order_id}")
 def order_track(order_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    commerce.advance_order_lifecycle(db, step_seconds=int(os.getenv("ORDER_STEP_SECONDS", "8")))
     return commerce.get_order(db, user.id, order_id)
 
 
@@ -400,6 +401,7 @@ def recommendation_context(user: Annotated[User, Depends(current_user)]):
 
 @app.get("/api/orders")
 def order_history(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    commerce.advance_order_lifecycle(db, step_seconds=int(os.getenv("ORDER_STEP_SECONDS", "8")))
     orders = db.scalars(select(Order).where(Order.user_id == user.id).order_by(Order.created_at.desc()).limit(50)).all()
     return {"orders": [commerce.get_order(db, user.id, order.public_id) for order in orders]}
 
@@ -429,6 +431,7 @@ async def order_events(request: Request, user: Annotated[User, Depends(current_u
         last_signature = ""
         while not await request.is_disconnected():
             with SessionLocal() as db:
+                commerce.advance_order_lifecycle(db, step_seconds=int(os.getenv("ORDER_STEP_SECONDS", "8")))
                 orders = db.scalars(select(Order).where(Order.user_id == user_id).order_by(Order.created_at.desc()).limit(20)).all()
                 payload = []
                 for order in orders:

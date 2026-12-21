@@ -293,3 +293,19 @@ def test_seed_counts_and_simulated_order_lifecycle(client, user_factory):
             db.refresh(order)
             assert order.status == expected_status
         assert commerce.advance_order_lifecycle(db, step_seconds=8) == 0
+
+
+def test_order_tracking_advances_lifecycle_without_background_worker(client, user_factory):
+    headers = user_factory("veg", [], "Bengaluru", 1000)
+    dish = client.get("/api/restaurants/R001/menu", headers=headers).json()["dishes"][0]
+    client.post("/api/cart/items", headers=headers, json={"dish_id": dish["id"], "quantity": 1})
+    preview = client.post("/api/orders/preview", headers=headers).json()
+    placed = client.post("/api/orders", headers=headers, json={"confirmation_id": preview["confirmation_id"]}).json()
+    with SessionLocal() as db:
+        order = db.scalar(select(Order).where(Order.public_id == placed["order_id"]))
+        order.created_at = utcnow() - timedelta(seconds=40)
+        db.commit()
+
+    tracked = client.get(f"/api/orders/{placed['order_id']}", headers=headers)
+    assert tracked.status_code == 200
+    assert tracked.json()["status"] == "ACCEPTED"
