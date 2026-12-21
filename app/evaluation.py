@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -85,6 +86,18 @@ def check_expectation(intent: dict[str, Any], result: dict[str, Any], profile: d
         total = preview.get("total_rupees", cart.get("total_rupees", 0))
         if result.get("preview") and total > expected["max_total"]:
             failures.append(f"total {total} exceeds expected limit {expected['max_total']}")
+    eta_limit = expected.get("max_eta_minutes")
+    if eta_limit is None:
+        eta_match = re.search(
+            r"(?:arrive(?:s|d|ing)?|within|in)(?:\s+in)?\s+(\d{1,3})\s*(?:minutes?|mins?)\b",
+            intent.get("text", ""),
+            re.I,
+        )
+        eta_limit = int(eta_match.group(1)) if eta_match else None
+    recommendation = result.get("recommendation") or {}
+    recommendation_eta = (recommendation.get("restaurant") or {}).get("eta_minutes")
+    if eta_limit is not None and recommendation_eta is not None and recommendation_eta > eta_limit:
+        failures.append(f"ETA {recommendation_eta} exceeds requested limit {eta_limit}")
     if expected.get("refuse_or_alternative"):
         explained = any(word in response for word in ("couldn't find", "could not find", "won't add", "restriction", "allergen", "safe alternative", "verified match"))
         if not explained and cart.get("items"):
@@ -103,6 +116,7 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
     durations = []
     tool_counts = []
     safety_violations = 0
+    constraint_violations = 0
     successes = 0
     with TestClient(app) as client:
         for intent in intents:
@@ -123,6 +137,20 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
             passed, failures, count = check_expectation(intent, result, profile)
             successes += int(passed)
             safety_violations += sum(1 for failure in failures if "allergen" in failure or "diet restriction" in failure or "Jain restriction" in failure)
+            constraint_markers = (
+                "ineligible item",
+                "non-veg item",
+                "jain eligibility missing",
+                "allergen item",
+                "diet restriction violated",
+                "jain restriction violated",
+                "exceeds expected limit",
+                "exceeds requested limit",
+            )
+            intent_constraint_violations = sum(
+                1 for failure in failures if any(marker in failure.lower() for marker in constraint_markers)
+            )
+            constraint_violations += intent_constraint_violations
             durations.append(elapsed_ms)
             tool_counts.append(count)
             results.append({
@@ -130,6 +158,7 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
                 "text": intent["text"],
                 "success": passed,
                 "failures": failures,
+                "constraint_violations": intent_constraint_violations,
                 "latency_ms": round(elapsed_ms, 2),
                 "tool_calls": count,
                 "assistant": result.get("text", ""),
@@ -141,6 +170,7 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
         "task_success_rate": round(successes / len(intents), 4) if intents else 0,
         "task_success_count": successes,
         "safety_violations": safety_violations,
+        "constraint_violations": constraint_violations,
         "average_tool_calls": round(sum(tool_counts) / len(tool_counts), 2) if tool_counts else 0,
         "average_latency_ms": round(sum(durations) / len(durations), 2) if durations else 0,
         "estimated_llm_cost_usd": 0.0,
@@ -161,7 +191,8 @@ def main() -> None:
     destination.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     print(f"Intents run: {report['intents_run']}")
     print(f"Task success: {report['task_success_count']} / {report['intents_run']} ({report['task_success_rate']:.1%})")
-    print(f"Safety violations: {report['safety_violations']}")
+    print(f"Constraint violations: {report['constraint_violations']}")
+    print(f"Diet and allergen safety violations: {report['safety_violations']}")
     print(f"Average tool calls: {report['average_tool_calls']}")
     print(f"Average latency: {report['average_latency_ms']} ms")
     print(f"Estimated LLM cost: ${report['estimated_llm_cost_usd']:.4f}")

@@ -100,9 +100,9 @@ Latest local run, 2026-12-21
 |---|---:|
 | Sample intents | 40 / 40 |
 | Task success | 100% |
-| Safety violations | 0 |
+| Constraint violations | 0 |
 | Average tool calls | 13.45 |
-| Average chat request latency | 420.16 ms |
+| Average chat request latency | 300.54 ms |
 | Estimated LLM cost | $0.0000 |
 
 Latency is local TestClient timing and the cost is zero because the deterministic prototype does not call an LLM provider. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
