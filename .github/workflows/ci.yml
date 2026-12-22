@@ -30,3 +30,50 @@ jobs:
         env:
           DATABASE_URL: sqlite:///./ci-eval.db
         run: python -m app.evaluation --limit 40 --out reports/evaluation-ci.json
+
+  postgres-concurrency:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: twiggy
+          POSTGRES_PASSWORD: twiggy-test-only
+          POSTGRES_DB: twiggy_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U twiggy -d twiggy_ci"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install PostgreSQL backup tools
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Exercise shared limiter and active-cart races on PostgreSQL
+        env:
+          DATABASE_URL: postgresql+psycopg://twiggy:twiggy-test-only@localhost:5432/twiggy_ci
+        run: python -m pytest -q tests/test_ops_hardening.py
+      - name: Seed the disposable backup-test database
+        env:
+          DATABASE_URL: postgresql+psycopg://twiggy:twiggy-test-only@localhost:5432/twiggy_ci
+        run: python -m app.seed
+      - name: Create and checksum a PostgreSQL backup
+        env:
+          BACKUP_DATABASE_URL: postgresql+psycopg://twiggy:twiggy-test-only@localhost:5432/twiggy_ci
+        run: python scripts/db_backup.py --output "$RUNNER_TEMP/twiggy-ci.backup"
+      - name: Create an empty disposable restore database
+        env:
+          PGPASSWORD: twiggy-test-only
+        run: createdb -h localhost -U twiggy twiggy_restore_ci
+      - name: Verify full PostgreSQL restore
+        env:
+          RESTORE_DATABASE_URL: postgresql+psycopg://twiggy:twiggy-test-only@localhost:5432/twiggy_restore_ci
+        run: python scripts/verify_db_restore.py "$RUNNER_TEMP/twiggy-ci.backup"

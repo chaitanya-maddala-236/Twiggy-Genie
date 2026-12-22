@@ -1,0 +1,17 @@
+name: Twiggy Genie uptime
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+jobs:
+  check-production:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check public health endpoint
+        run: curl --fail --silent --show-error --retry 3 --retry-delay 5 https://twiggy-genie-pi.vercel.app/health
+      - name: Check database and rate-limiter readiness
+        run: |
+          response="$(curl --fail --silent --show-error --retry 3 --retry-delay 5 https://twiggy-genie-pi.vercel.app/ready)"
+          echo "$response" | jq --exit-status '.status == "ready" and .database == "connected" and .shared_rate_limiter == "ready"'

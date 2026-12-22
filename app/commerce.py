@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm.exc import StaleDataError
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
 from .db import Cart, CartItem, Dish, Order, OrderConfirmation, OrderItem, OrderStatusEvent, Restaurant, User, UserProfile, utc_naive, utcnow
@@ -251,7 +252,20 @@ def get_active_cart(db: Session, user_id: str) -> Cart:
         profile = profile_for(db, user_id)
         cart = Cart(user_id=user_id, budget_limit_rupees=profile.budget_rupees)
         db.add(cart)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError as error:
+            # A concurrent first request may have created this user's active
+            # cart. The partial unique index chooses the winner atomically.
+            db.rollback()
+            cart = db.execute(
+                select(Cart).options(joinedload(Cart.items).joinedload(CartItem.dish)).where(
+                    Cart.user_id == user_id, Cart.status == "ACTIVE"
+                )
+            ).unique().scalar_one_or_none()
+            if cart is None:
+                raise error
+            return cart
         db.refresh(cart)
     return cart
 

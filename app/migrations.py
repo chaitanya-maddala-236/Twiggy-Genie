@@ -20,4 +20,22 @@ def apply_additive_migrations(connection: Connection) -> list[str]:
             "CREATE UNIQUE INDEX IF NOT EXISTS uq_orders_confirmation_id_hash "
             "ON orders (confirmation_id_hash)"
         ))
+
+    if "carts" in inspector.get_table_names():
+        index_name = "uq_carts_one_active_per_user"
+        indexes = {index["name"] for index in inspector.get_indexes("carts")}
+        if index_name not in indexes:
+            duplicates = connection.execute(text(
+                "SELECT user_id FROM carts WHERE status = 'ACTIVE' "
+                "GROUP BY user_id HAVING COUNT(*) > 1 LIMIT 1"
+            )).first()
+            if duplicates:
+                raise RuntimeError(
+                    "Multiple active carts exist for one user. Resolve duplicate carts before adding the active-cart uniqueness index."
+                )
+            connection.execute(text(
+                f"CREATE UNIQUE INDEX IF NOT EXISTS {index_name} "
+                "ON carts (user_id) WHERE status = 'ACTIVE'"
+            ))
+            applied.append("carts.uq_carts_one_active_per_user")
     return applied

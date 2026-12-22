@@ -13,19 +13,22 @@
   <link rel="stylesheet" href="/static/styles.css?v=partner-llm-7" />
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
   <div class="ambient ambient-a" aria-hidden="true"></div>
   <div class="ambient ambient-b" aria-hidden="true"></div>
   <div class="app-shell">
-    <aside class="sidebar" aria-label="Main navigation">
+    <aside class="sidebar">
       <a class="brand" href="#" aria-label="Twiggy Genie home">
         <span class="brand-mark">T<span>G</span></span>
         <span class="brand-name">TWIGGY<span>GENIE</span></span>
       </a>
       <div class="sidebar-rule"></div>
-      <button class="nav-action active" id="new-chat" type="button"><span class="nav-icon">＋</span> New conversation</button>
-      <div class="nav-section-label">YOUR SPACE</div>
-      <button class="nav-item" id="orders-button" type="button"><span class="nav-icon">◷</span> Order history</button>
-      <button class="nav-item" id="profile-button" type="button"><span class="nav-icon">◈</span> Preferences</button>
+      <nav aria-label="Main navigation">
+        <button class="nav-action active" id="new-chat" type="button"><span class="nav-icon" aria-hidden="true">＋</span> New conversation</button>
+        <div class="nav-section-label">YOUR SPACE</div>
+        <button class="nav-item" id="orders-button" type="button"><span class="nav-icon" aria-hidden="true">◷</span> Order history</button>
+        <button class="nav-item" id="profile-button" type="button"><span class="nav-icon" aria-hidden="true">◈</span> Preferences</button>
+      </nav>
       <div class="sidebar-spacer"></div>
       <div class="profile-card" id="profile-card">
         <div class="profile-avatar" id="profile-avatar">G</div>
@@ -35,10 +38,10 @@
       <div class="sidebar-foot"><span class="live-dot"></span> SYSTEM ONLINE <span class="foot-version">TG / 01</span></div>
     </aside>
 
-    <main class="main-column">
+    <main class="main-column" id="main-content" tabindex="-1">
       <header class="topbar">
         <div class="breadcrumb"><span class="breadcrumb-muted">GENIE</span><span class="slash">/</span><span id="topbar-title">NEW ORDER</span></div>
-        <div class="topbar-status"><span class="status-pulse"></span><span id="connection-label">AWAITING SESSION</span></div>
+        <div class="topbar-status"><span class="status-pulse" aria-hidden="true"></span><span id="connection-label" role="status" aria-live="polite">AWAITING SESSION</span></div>
         <button class="mobile-cart-button" id="mobile-cart-toggle" type="button" aria-controls="cart-panel" aria-expanded="false">Cart <span id="mobile-cart-count">0</span></button>
       </header>
 
@@ -72,7 +75,7 @@
             <span class="hero-art-caption">01 / THE CRAVING</span>
           </div>
         </div>
-        <div class="message-list" id="message-list" aria-live="polite"></div>
+        <div class="message-list" id="message-list" role="log" aria-label="Conversation messages" aria-live="polite" aria-relevant="additions text"></div>
         <div class="composer-wrap">
           <form class="composer" id="chat-form">
             <label class="sr-only" for="chat-input">Message Genie</label>
@@ -103,7 +106,7 @@
         </div>
       </div>
       <div class="cart-restaurant" id="cart-restaurant"><span class="restaurant-pip"></span><span>Waiting for a selection</span></div>
-      <div class="cart-items" id="cart-items"><div class="cart-empty"><img class="empty-genie" src="/static/assets/genie-companion.png" alt="" /><strong>Your cart is clear</strong><span>Tell Genie what sounds good and your meal will appear here.</span></div></div>
+      <div class="cart-items" id="cart-items" aria-live="polite" aria-relevant="additions removals text"><div class="cart-empty"><img class="empty-genie" src="/static/assets/genie-companion.png" alt="" /><strong>Your cart is clear</strong><span>Tell Genie what sounds good and your meal will appear here.</span></div></div>
       <div class="cart-lower">
         <div class="cart-eta-row"><span>EST. ARRIVAL</span><strong id="cart-eta">—</strong></div>
         <div class="cart-total"><span>Subtotal</span><strong id="cart-subtotal">₹0</strong></div>
@@ -122,8 +125,11 @@
       <button class="modal-close" data-close-modal type="button" aria-label="Close">×</button>
       <div class="eyebrow"><span class="eyebrow-line"></span> SECURE SESSION</div>
       <h2 id="auth-title">Welcome to<br /><span class="headline-glow">your food feed.</span></h2>
-      <div class="auth-tabs"><button class="auth-tab selected" id="login-tab" type="button">Sign in</button><button class="auth-tab" id="signup-tab" type="button">Create account</button></div>
-      <form id="auth-form" class="auth-form">
+      <div class="auth-tabs" id="auth-tabs" role="tablist" aria-label="Account access">
+        <button class="auth-tab selected" id="login-tab" type="button" role="tab" aria-selected="true" aria-controls="auth-form" tabindex="0">Sign in</button>
+        <button class="auth-tab" id="signup-tab" type="button" role="tab" aria-selected="false" aria-controls="auth-form" tabindex="-1">Create account</button>
+      </div>
+      <form id="auth-form" class="auth-form" role="tabpanel" aria-labelledby="login-tab" tabindex="0">
         <label id="name-field" hidden>Display name<input name="display_name" autocomplete="name" /></label>
         <label>Email<input name="email" type="email" required autocomplete="email" /></label>
         <label>Password<input name="password" type="password" required minlength="8" autocomplete="current-password" /></label>

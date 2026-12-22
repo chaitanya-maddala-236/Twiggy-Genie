@@ -32,9 +32,21 @@ python scripts/mcp_smoke.py
 
 The remote MCP smoke test uses the production URL only when `MCP_SERVER_URL` is set. It creates a test identity and simulated order.
 
+## Rate limits and request logs
+
+The app uses atomic fixed-window counters stored in PostgreSQL or SQLite, so limits are shared by Vercel instances that use the same database. Defaults are 10 signup attempts, 20 login attempts, and 120 evaluator-token requests per client IP per minute. Authenticated REST and MCP have a 300-request per user per minute ceiling. Chat has a stricter 60-request per user per minute ceiling. `429` responses include `Retry-After`. On Vercel, IP rules use the platform's `X-Forwarded-For` header. Local deployments use the socket peer address.
+
+Request logs include an opaque request ID, route template, method, status and elapsed milliseconds. They exclude request bodies, tokens, user identifiers and delivery addresses. Configure log retention and alerting in Vercel before public production use. Run `python -m app.maintenance` daily to remove rate-limit buckets inactive for 24 hours.
+
+## Backups and restore checks
+
+Create a backup with `python scripts/db_backup.py --output backups/twiggy-<utc>.backup`. For SQLite it uses the online backup API and verifies database integrity. For PostgreSQL it requires `pg_dump` and `pg_restore` and creates a custom-format archive. Set `BACKUP_DATABASE_URL` to a direct, non-pooled PostgreSQL URL for Neon because dump tools need a direct PostgreSQL connection. The script writes a SHA-256 sidecar and restricts file permissions on POSIX systems.
+
+Copy backup and checksum files to an encrypted, access-controlled offsite store. The repository intentionally does not upload backups to GitHub, Actions artifacts or Vercel. Verify an archive in an empty disposable SQLite target with `python scripts/verify_db_restore.py backups/twiggy-<utc>.backup --sqlite-target C:/safe/tmp/twiggy-restore.sqlite`. For PostgreSQL set `RESTORE_DATABASE_URL` to an empty non-production database whose name contains `restore` or `test`, then run the same command. The verifier refuses non-empty PostgreSQL targets and checks that 120 restaurants and 3,000 dishes are present. Schedule this in the hosting team's secure operations environment and retain the result without logging customer data.
+
 ## Incident response and known gaps
 
 - For missing Groq configuration, inspect server-side environment names and provider selection. Do not share key values in logs or chat.
 - For partner provider errors, use the local provider until authorized partner access is configured.
 - For a suspected placement timeout, query the user's order history before retrying. Reusing the same confirmation is idempotent for an already committed order.
-- `/ready` checks database connectivity. Centralized metrics, alerting, rate limits, automated backups, tested restore procedures and deployment rollback automation are not currently provided by this repository. Configure and verify them in the hosting and database services before relying on production operations.
+- `/ready` checks catalog and rate-limiter database access. Automated offsite backup scheduling, centralized alerting, WAF rules and deployment rollback automation still need to be configured in the hosting and database services.

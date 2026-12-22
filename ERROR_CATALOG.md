@@ -28,5 +28,6 @@ REST commerce errors use `{"error":{"code":"CODE","message":"Human-readable mess
 | `LLM_NOT_CONFIGURED` | Groq provider selected without a server-side key | Set server environment values or use local deterministic mode |
 | `LLM_TIMEOUT` | Configured model exceeded timeout | Retry after checking provider status. No order success is implied |
 | `LLM_PROVIDER_ERROR` | Configured provider failed | Retry or use local mode. No order success is implied |
+| `RATE_LIMITED` | Route or identity exceeded its fixed-window request limit | Wait for the `Retry-After` seconds and retry |
 
 Authentication token expiry and order-preview expiry are separate. A fresh login does not refresh an old order confirmation.

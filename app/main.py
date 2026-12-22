@@ -4,12 +4,14 @@ import asyncio
 import json
 import logging
 import os
+import time
 from datetime import datetime
 from contextlib import asynccontextmanager
 from datetime import timezone
 from pathlib import Path
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
+from uuid import uuid4
 
 import httpx
 from dotenv import load_dotenv
@@ -30,11 +32,12 @@ from .agent import handle_chat, localize_hinglish
 from .commerce_provider import get_commerce_provider
 from .groq_agent import handle_groq_chat
 from .llm_provider import GroqProvider, LLMConfigurationError, LLMProviderError, llm_provider_mode, validate_llm_configuration
-from .db import ApiToken, Order, OrderStatusEvent, SessionLocal, User, UserProfile, get_session, utc_naive
+from .db import ApiToken, Order, OrderStatusEvent, RateLimitBucket, SessionLocal, User, UserProfile, get_session, utc_naive
 from .groups import add_group_item, checkout_group, create_group, get_group, join_group, remove_group_item
 from .mcp_server import mcp, mcp_app, mcp_user_id
 from .seed import initialize_catalog
 from .security import create_user, issue_token, resolve_token, token_digest, verify_password
+from .rate_limit import RateLimitExceeded, consume as consume_rate_limit
 
 
 WEB_DIR = ROOT / "web"
@@ -132,6 +135,24 @@ def _iso(value: datetime | None) -> str | None:
     return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _client_identity(request: Request) -> str:
+    """Use the platform's client IP only when running behind Vercel's proxy."""
+    if os.getenv("VERCEL") == "1":
+        forwarded = request.headers.get("x-forwarded-for", "")
+        if forwarded.strip():
+            return f"ip:{forwarded.split(',', 1)[0].strip()[:128]}"
+    host = request.client.host if request.client else "unknown"
+    return f"ip:{host[:128]}"
+
+
+def _rate_limited_response(error: RateLimitExceeded) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content={"error": {"code": "RATE_LIMITED", "message": "Too many requests. Please wait and try again."}},
+        headers={"Retry-After": str(error.retry_after)},
+    )
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     validate_llm_configuration()
@@ -156,9 +177,24 @@ async def authenticate_mcp(request: Request, call_next):
         header = request.headers.get("authorization", "")
         scheme, _, token = header.partition(" ")
         if scheme.lower() != "bearer" or not token:
+            with SessionLocal() as db:
+                try:
+                    consume_rate_limit(db, "mcp-unauthenticated", _client_identity(request), 60)
+                except RateLimitExceeded as error:
+                    return _rate_limited_response(error)
             return Response(content=json.dumps({"error": {"code": "UNAUTHENTICATED", "message": "A bearer token is required."}}), status_code=401, media_type="application/json", headers={"WWW-Authenticate": "Bearer"})
         with SessionLocal() as db:
             user = resolve_token(db, token)
+            if user is None:
+                try:
+                    consume_rate_limit(db, "mcp-invalid-token", _client_identity(request), 60)
+                except RateLimitExceeded as error:
+                    return _rate_limited_response(error)
+            else:
+                try:
+                    consume_rate_limit(db, "mcp-user", user.id, 300)
+                except RateLimitExceeded as error:
+                    return _rate_limited_response(error)
         if user is None:
             return Response(content=json.dumps({"error": {"code": "UNAUTHENTICATED", "message": "The bearer token is invalid or expired."}}), status_code=401, media_type="application/json", headers={"WWW-Authenticate": "Bearer"})
         context_token = mcp_user_id.set(user.id)
@@ -167,6 +203,36 @@ async def authenticate_mcp(request: Request, call_next):
         finally:
             mcp_user_id.reset(context_token)
     return await call_next(request)
+
+
+@app.middleware("http")
+async def security_and_request_logging(request: Request, call_next):
+    request_id = uuid4().hex
+    started = time.perf_counter()
+    response = await call_next(request)
+    route = request.scope.get("route")
+    route_name = getattr(route, "path", "unmatched")
+    response.headers["X-Request-ID"] = request_id
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(self), geolocation=(self)")
+    if request.url.scheme == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    logger.info(
+        "request_complete request_id=%s method=%s route=%s status=%s duration_ms=%.2f",
+        request_id,
+        request.method,
+        route_name,
+        response.status_code,
+        (time.perf_counter() - started) * 1000,
+    )
+    return response
+
+
+@app.exception_handler(RateLimitExceeded)
+async def handle_rate_limit(_: Request, exc: RateLimitExceeded):
+    return _rate_limited_response(exc)
 
 
 def current_user(
@@ -178,6 +244,7 @@ def current_user(
     user = resolve_token(db, token)
     if user is None:
         raise HTTPException(status_code=401, detail="A valid bearer token is required.", headers={"WWW-Authenticate": "Bearer"})
+    consume_rate_limit(db, "authenticated-api-user", user.id, 300)
     return user
 
 
@@ -203,11 +270,13 @@ def health():
 @app.get("/ready")
 def ready(db: Annotated[Session, Depends(get_session)]):
     db.query(commerce.Restaurant).limit(1).all()
-    return {"status": "ready", "database": "connected"}
+    db.query(RateLimitBucket).limit(1).all()
+    return {"status": "ready", "database": "connected", "shared_rate_limiter": "ready"}
 
 
 @app.post("/api/eval/token")
-def eval_token(payload: EvalTokenRequest, db: Annotated[Session, Depends(get_session)]):
+def eval_token(payload: EvalTokenRequest, request: Request, db: Annotated[Session, Depends(get_session)]):
+    consume_rate_limit(db, "eval-token-ip", _client_identity(request), 120)
     if payload.city not in commerce.CITY_CENTERS:
         raise HTTPException(status_code=422, detail="City must match one of the six seeded dataset cities.")
     _, token, _ = create_user(
@@ -223,6 +292,7 @@ def eval_token(payload: EvalTokenRequest, db: Annotated[Session, Depends(get_ses
 
 @app.post("/api/auth/signup")
 def signup(payload: SignupRequest, request: Request, response: Response, db: Annotated[Session, Depends(get_session)]):
+    consume_rate_limit(db, "signup-ip", _client_identity(request), 10)
     if payload.city not in commerce.CITY_CENTERS:
         raise HTTPException(status_code=422, detail="City must match one of the six seeded dataset cities.")
     if (payload.latitude is None) != (payload.longitude is None):
@@ -251,6 +321,7 @@ def signup(payload: SignupRequest, request: Request, response: Response, db: Ann
 
 @app.post("/api/auth/login")
 def login(payload: LoginRequest, request: Request, response: Response, db: Annotated[Session, Depends(get_session)]):
+    consume_rate_limit(db, "login-ip", _client_identity(request), 20)
     user = db.scalar(select(User).where(User.email == payload.email.strip().lower()))
     if not user or not user.password_hash or not verify_password(payload.password, user.password_hash):
         raise HTTPException(status_code=401, detail="Email or password was not accepted.")
@@ -443,6 +514,7 @@ def order_history(user: Annotated[User, Depends(current_user)], db: Annotated[Se
 
 @app.post("/api/chat")
 def chat(payload: ChatRequest, request: Request, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    consume_rate_limit(db, "chat-user", user.id, 60)
     try:
         provider_mode = llm_provider_mode()
     except LLMConfigurationError as error:

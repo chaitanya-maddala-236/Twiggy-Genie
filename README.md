@@ -19,6 +19,9 @@ Twiggy Genie is a working local food-ordering prototype with a cyberpunk chat UI
 - Group orders and time/weather-aware suggestions
 - Configurable Groq tool-calling agent using an authenticated MCP client against the same eight tools as external assistants, plus an explicit deterministic local chat mode that needs no LLM credential
 - Local provider abstractions for restaurant search, menu validation, distance-based delivery estimates, checkout and order lifecycle simulation
+- Shared PostgreSQL/SQLite request limits, opaque request IDs and redacted latency/status logs
+- Atomic one-active-cart-per-user database constraint with PostgreSQL race tests
+- SQLite and PostgreSQL backup/checksum scripts plus an isolated restore verifier exercised in CI
 
 ## Visual and voice experience
 
@@ -77,9 +80,9 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The Compose environment use
 
 Production app: [https://twiggy-genie-pi.vercel.app/](https://twiggy-genie-pi.vercel.app/)
 
-Vercel runs the FastAPI app as a serverless function. Connect a managed PostgreSQL database before using signup, carts, or orders. Set its pooled connection string as `DATABASE_URL_POOLED` when the provider supplies one. The app falls back to `DATABASE_URL` for providers with a single connection string. Startup creates missing tables, applies the in-repo additive order-idempotency migration and initializes the bundled catalog while holding a PostgreSQL advisory lock, so concurrent serverless cold starts do not race on table creation or dataset inserts. This small migration hook is not a replacement for a full migration history and rollback framework. The Vercel configuration includes the web assets and catalog data in the function bundle.
+Vercel runs the FastAPI app as a serverless function. Connect a managed PostgreSQL database before using signup, carts, or orders. Set its pooled connection string as `DATABASE_URL_POOLED` when the provider supplies one. The app falls back to `DATABASE_URL` for providers with a single connection string. Startup creates missing tables, applies the in-repo order-idempotency and active-cart uniqueness migrations, then initializes the bundled catalog while holding a PostgreSQL advisory lock. If an existing database contains multiple active carts for a user, startup fails with a specific error rather than discarding cart data. This migration hook is not a replacement for a full migration history and rollback framework. The Vercel configuration includes the web assets and catalog data in the function bundle.
 
-The local `app.worker` process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. The default `COMMERCE_PROVIDER=twiggy_local` uses the local order simulator, and order responses say `fulfillment_mode: SIMULATED`. Live Swiggy or Zomato menus, checkout, delivery dispatch and provider tracking require authorized partner access. Public production use also needs deployment-grade abuse controls and monitoring.
+The local `app.worker` process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. The default `COMMERCE_PROVIDER=twiggy_local` uses the local order simulator, and order responses say `fulfillment_mode: SIMULATED`. Live Swiggy or Zomato menus, checkout, delivery dispatch and provider tracking require authorized partner access. Database-backed rate limits are shared across Vercel instances. A scheduled GitHub Actions uptime workflow checks `/health` and `/ready` every 15 minutes. Configure alert recipients and log retention in GitHub/Vercel. Backups are not uploaded to repository or Actions storage. Use the scripts and secure offsite-storage procedure in [RUNBOOK.md](RUNBOOK.md).
 
 ## MCP setup
 
@@ -99,7 +102,7 @@ $env:MCP_SERVER_URL = 'http://127.0.0.1:8000/mcp'
 python scripts/mcp_smoke.py
 ```
 
-The evaluation-token endpoint exists for local/automated testing. Do not expose it publicly without adding rate limits and a deployment-specific access policy.
+The evaluation-token endpoint exists for local and automated testing and is protected by the same shared database-backed limiter used by the public service. Keep its per-IP threshold and the endpoint response contract in review.
 
 ## Test and evaluate
 
@@ -118,7 +121,7 @@ Latest local run, 2026-12-22
 | Task success | 100% |
 | Constraint violations | 0 |
 | Average tool calls | 12.1 |
-| Average chat request latency | 2217.07 ms |
+| Average chat request latency | 4176.33 ms |
 | Estimated LLM cost | $0.0000 |
 | Clarification accuracy | 100% across 6 expected cases |
 | Confirmation compliance | 100% across 7 expected cases |
@@ -150,6 +153,7 @@ Latency is local TestClient timing through the first-party authenticated MCP pro
 - [Cart and order state machines](STATE_MACHINE.md)
 - [Threat model](THREAT_MODEL.md)
 - [Error catalog](ERROR_CATALOG.md)
+- [Accessibility audit](ACCESSIBILITY_AUDIT.md)
 - [Evaluation specification](EVALUATION_SPEC.md)
 - [Operations runbook](RUNBOOK.md)
 - [Development-agent protocol](AGENT_PROTOCOL.md)
@@ -166,6 +170,6 @@ The development hierarchy is a planning and review model. It is distinct from th
 - The production app is deployed at [twiggy-genie-pi.vercel.app](https://twiggy-genie-pi.vercel.app/), backed by managed Neon PostgreSQL. The public MCP endpoint is [https://twiggy-genie-pi.vercel.app/mcp](https://twiggy-genie-pi.vercel.app/mcp). Health and database readiness checks are available at `/health` and `/ready`.
 - `Dockerfile` and `docker-compose.yml` provide a reproducible local stack. Runtime databases and `.env` files are excluded by `.gitignore`.
 - Published to the public repository the user specified at [chaitanya-maddala-236/Twiggy-Genie](https://github.com/chaitanya-maddala-236/Twiggy-Genie) on `main`.
-- SQLAlchemy creates missing schema on startup and a small additive migration maintains idempotent order placement. Alembic migration history, production rate limiting, structured observability, automated backup and restore, and CI deployment promotion are not implemented in this prototype. Order fulfillment is simulated. Live Swiggy or Zomato menu, checkout, dispatch, and tracking integrations need partner API access.
+- SQLAlchemy creates missing schema on startup and additive migrations maintain order idempotency and one active cart per user. PostgreSQL concurrency and backup/restore are tested in CI. The repo includes shared request limits, request logs and a scheduled uptime workflow. Offsite backup scheduling/storage, external alerting, WAF rules, Alembic migration history, and deployment rollback automation remain operator responsibilities. Order fulfillment is simulated. Live Swiggy or Zomato menu, checkout, dispatch, and tracking integrations need partner API access.
 - Weather suggestions use Open-Meteo when reachable and fall back cleanly when unavailable. The location is the user's city center unless profile coordinates are provided.
 - Web Speech support depends on browser support and permissions. Voice controls do not grant permission automatically.

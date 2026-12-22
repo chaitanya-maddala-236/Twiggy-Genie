@@ -598,6 +598,11 @@ function setAuthMode(mode) {
   }
   $("login-tab").classList.toggle("selected", mode === "login");
   $("signup-tab").classList.toggle("selected", mode === "signup");
+  $("login-tab").setAttribute("aria-selected", String(mode === "login"));
+  $("signup-tab").setAttribute("aria-selected", String(mode === "signup"));
+  $("login-tab").tabIndex = mode === "login" ? 0 : -1;
+  $("signup-tab").tabIndex = mode === "signup" ? 0 : -1;
+  $("auth-form").setAttribute("aria-labelledby", mode === "login" ? "login-tab" : "signup-tab");
   $("signup-fields").hidden = mode !== "signup";
   $("name-field").hidden = mode !== "signup";
   $("auth-submit-label").textContent = mode === "login" ? "Sign in" : "Create account";
@@ -1127,6 +1132,15 @@ $("profile-button").addEventListener("click", showProfileModal);
 $("orders-button").addEventListener("click", loadOrders);
 $("login-tab").addEventListener("click", () => setAuthMode("login"));
 $("signup-tab").addEventListener("click", () => setAuthMode("signup"));
+$("auth-tabs").addEventListener("keydown", (event) => {
+  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  event.preventDefault();
+  const mode = event.key === "ArrowRight"
+    ? (state.authMode === "login" ? "signup" : "login")
+    : (state.authMode === "signup" ? "login" : "signup");
+  setAuthMode(mode);
+  $(`${mode}-tab`).focus();
+});
 $("signup-use-location").addEventListener("click", () => requestDeviceLocation("signup-location-status", "signup"));
 $("auth-form").addEventListener("submit", submitAuth);
 $("demo-button").addEventListener("click", launchDemo);

@@ -146,7 +146,7 @@ Use foreign keys and indexes for user ownership, restaurant lookup, dish lookup,
 - MCP uses an opaque per-user bearer token. Only its SHA-256 digest is stored. Authentication checks the digest and expiry. Logout revokes the token by deleting its row.
 - The user identity comes only from authentication context. No MCP tool accepts a `user_id` field.
 - Every API query that reads or mutates a cart, confirmation, or order scopes by authenticated user ID.
-- Structured request logging and production observability remain deployment work.
+- Structured request logging records a request ID, route template, method, status, and latency without request bodies, tokens, or user IDs. Rate limits use the shared database so they apply across serverless instances.
 
 ## 8. Deterministic safety and agent design
 
@@ -221,7 +221,9 @@ The current routes and Pydantic request schemas live in `app/main.py`. MCP input
 
 - Local configuration is loaded from `.env` and container environment variables. `.env.example` contains local defaults and host configuration. Production secrets are configured in Vercel and must not be committed.
 - `/health` and `/ready`, repeatable seeding, Docker Compose configuration, and a GitHub Actions test/evaluation workflow are implemented. Production is deployed at `https://twiggy-genie-pi.vercel.app/` with Neon PostgreSQL and a public Streamable HTTP MCP endpoint at `/mcp`.
-- SQLAlchemy creates missing tables on startup and an additive idempotent migration adds the order confirmation digest and unique index. Alembic history, rate limiting, structured logs, dependency scanning, backups, and deployment promotion are not implemented.
+- SQLAlchemy creates missing tables on startup and additive idempotent migrations add the order confirmation digest and unique index, a shared rate-limit bucket table, and a partial unique index allowing only one active cart per user. If duplicate active carts already exist, startup fails with a recovery-oriented message instead of deleting data. Rate limits cover signup, login, evaluator-token creation, authenticated API, chat, and MCP requests. Stale buckets can be pruned with `python -m app.maintenance`.
+- Operational tooling includes `python -m scripts.db_backup` for verified local database archives and `python -m scripts.verify_db_restore` for isolated restore checks. PostgreSQL CI tests exercise cross-connection rate-limit increments, concurrent active-cart creation, backup, and restore. The `uptime.yml` workflow checks `/health` and `/ready` every 15 minutes. These workflows do not provide offsite backup retention or external paging by themselves.
+- Request security headers and stable request IDs are emitted by the API. Full dependency scanning and automated deployment promotion remain future improvements.
 - Groq tool calling is available when `GROQ_API_KEY` is set in Vercel. The live provider configuration should be verified from Vercel settings and a safe health check rather than inferred from repository documentation.
 
 ## 12. Main risks and responses
@@ -243,3 +245,6 @@ The current routes and Pydantic request schemas live in `app/main.py`. MCP input
 - [Team work plan](TEAM_WORK_PLAN.md)
 - [Cyberpunk UI specification](CYBERPUNK_UI_SPEC.md)
 - [Requirements and self-check](REQUIREMENTS_CHECKLIST.md)
+- [Accessibility audit](ACCESSIBILITY_AUDIT.md)
+- [Operational runbook](RUNBOOK.md)
+- [Final gap analysis](FINAL_GAP_ANALYSIS.md)
