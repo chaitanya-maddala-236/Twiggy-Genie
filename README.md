@@ -85,6 +85,8 @@ $token = (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/eval/tok
 
 Configure an MCP client for Streamable HTTP at `/mcp` and provide `Authorization: Bearer <token>`. A complete official Python MCP client smoke test is available:
 
+For the deployed endpoint, use `https://twiggy-genie-pi.vercel.app/mcp`. If you assign another hostname, add it to the comma-separated `MCP_ALLOWED_HOSTS` Vercel environment variable so DNS-rebinding protection accepts that host.
+
 ```powershell
 $env:MCP_SERVER_URL = 'http://127.0.0.1:8000/mcp'
 $env:TWIGGY_TEST_TOKEN = $token

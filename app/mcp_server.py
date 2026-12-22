@@ -20,7 +20,14 @@ mcp = FastMCP(
     stateless_http=True,
     json_response=True,
     transport_security=TransportSecuritySettings(
-        allowed_hosts=[host.strip() for host in __import__("os").getenv("MCP_ALLOWED_HOSTS", "localhost,localhost:*,127.0.0.1,127.0.0.1:*,testserver").split(",") if host.strip()],
+        allowed_hosts=[
+            host.strip()
+            for host in __import__("os").getenv(
+                "MCP_ALLOWED_HOSTS",
+                "localhost,localhost:*,127.0.0.1,127.0.0.1:*,testserver,twiggy-genie-pi.vercel.app",
+            ).split(",")
+            if host.strip()
+        ],
     ),
 )
 
