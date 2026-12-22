@@ -22,6 +22,7 @@ from sqlalchemy.orm import Session
 
 from . import commerce
 from .agent import handle_chat, localize_hinglish
+from .groq_agent import handle_groq_chat
 from .db import ApiToken, Order, OrderStatusEvent, SessionLocal, User, UserProfile, create_schema, get_session
 from .groups import add_group_item, checkout_group, create_group, get_group, join_group, remove_group_item
 from .mcp_server import mcp, mcp_app, mcp_user_id
@@ -408,7 +409,9 @@ def order_history(user: Annotated[User, Depends(current_user)], db: Annotated[Se
 
 @app.post("/api/chat")
 def chat(payload: ChatRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    result = handle_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
+    result = handle_groq_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
+    if result is None:
+        result = handle_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
     if payload.language == "hinglish":
         result["text"] = localize_hinglish(result.get("text", ""))
 

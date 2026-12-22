@@ -17,7 +17,7 @@ Twiggy Genie is a working local food-ordering prototype with a cyberpunk chat UI
 - Story-driven, cyberpunk interface with a warm Genie character, crave-to-delivery journey rail, illustrated dish categories, order previews, and delivery art tied to actual order status
 - Subtle interaction and lifecycle motion with `prefers-reduced-motion` support
 - Group orders and time/weather-aware suggestions
-- A deterministic local agent, so the prototype can run without an LLM key
+- Groq tool-calling agent using the same eight commerce tools, with a deterministic local fallback when no Groq key is configured
 
 ## Visual and voice experience
 
@@ -49,6 +49,12 @@ python -m app.worker
 ```
 
 Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The default database is `twiggy.db` in this directory. The app seeds the catalog on first startup. `GET /health` and `GET /ready` expose health checks.
+
+## Groq tool calling
+
+Set `GROQ_API_KEY` in the process environment or deployment secret store to enable the hosted LLM. `GROQ_MODEL` defaults to `openai/gpt-oss-20b`. The agent calls the same registered restaurant, menu, cart and order tool handlers used by `/mcp`. Without the key, chat uses the deterministic local agent. Never commit a real key or put it in browser-side JavaScript. Chat text is sent to Groq when the key is configured. The app does not send the user's delivery address to the model.
+
+Diet, profile allergen and request-level allergen checks run in server code before cart additions. Menu descriptions are excluded from model context. Checkout still requires an expiring server-side preview and a separate explicit yes. A cart above ₹2,000 adds a further confirmation before the preview is created.
 
 ## Docker Compose
 
@@ -94,7 +100,7 @@ python -m compileall -q app tests scripts
 python -m app.evaluation --limit 40 --out reports/evaluation.json
 ```
 
-Latest local run, 2026-12-21
+Latest local run, 2026-12-22
 
 | Metric | Result |
 |---|---:|
@@ -102,10 +108,10 @@ Latest local run, 2026-12-21
 | Task success | 100% |
 | Constraint violations | 0 |
 | Average tool calls | 13.45 |
-| Average chat request latency | 300.54 ms |
+| Average chat request latency | 184.75 ms |
 | Estimated LLM cost | $0.0000 |
 
-Latency is local TestClient timing and the cost is zero because the deterministic prototype does not call an LLM provider. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
+Latency is local TestClient timing and the cost is zero because the reproducible eval runs with the deterministic fallback and does not call an LLM provider. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
 
 ## Important endpoint map
 
@@ -131,7 +137,7 @@ Latency is local TestClient timing and the cost is zero because the deterministi
 - [Requirement and verification checklist](REQUIREMENTS_CHECKLIST.md)
 - [Provider integration readiness](PROVIDER_INTEGRATION.md)
 
-The development hierarchy is a planning and review model. It is distinct from the runtime Genie workflow. The current implementation uses FastAPI, SQLAlchemy, SQLite by default (PostgreSQL supported through `DATABASE_URL`), a vanilla JavaScript frontend, and the official Python MCP SDK. The agent invokes the same registered MCP tool handlers in-process. External clients invoke those handlers over Streamable HTTP. The agent currently runs deterministic local intent logic, not an LLM tool-calling framework.
+The development hierarchy is a planning and review model. It is distinct from the runtime Genie workflow. The current implementation uses FastAPI, SQLAlchemy, SQLite by default (PostgreSQL supported through `DATABASE_URL`), a vanilla JavaScript frontend, and the official Python MCP SDK. With `GROQ_API_KEY` set, Genie uses Groq tool calling and dispatches through the same registered MCP handlers in-process. External MCP clients invoke those handlers over Streamable HTTP. Without a provider key, chat falls back to deterministic local intent logic.
 
 ## Deployment and scope notes
 
