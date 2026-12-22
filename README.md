@@ -112,7 +112,7 @@ Latest local run, 2026-12-22
 | Task success | 100% |
 | Constraint violations | 0 |
 | Average tool calls | 13.45 |
-| Average chat request latency | 395.61 ms |
+| Average chat request latency | 420.93 ms |
 | Estimated LLM cost | $0.0000 |
 
 Latency is local TestClient timing and the cost is zero because the reproducible eval runs with the deterministic fallback and does not call an LLM provider. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
@@ -145,8 +145,9 @@ The development hierarchy is a planning and review model. It is distinct from th
 
 ## Deployment and scope notes
 
-- `Dockerfile` and `docker-compose.yml` provide a reproducible local stack. Public deployment, HTTPS, managed secrets, monitoring, and an externally reachable MCP URL still need a hosting target and deployment credentials.
-- Published to the public repository the user specified at [chaitanya-maddala-236/Twiggy-Genie](https://github.com/chaitanya-maddala-236/Twiggy-Genie) on `main`. Runtime databases and `.env` files are excluded by `.gitignore`.
-- Database schema creation is handled by SQLAlchemy at startup. Alembic migration history, production rate limiting, structured observability, and CI deployment promotion are not implemented in this prototype.
+- The production app is deployed at [twiggy-genie-pi.vercel.app](https://twiggy-genie-pi.vercel.app/), backed by managed Neon PostgreSQL. The public MCP endpoint is [https://twiggy-genie-pi.vercel.app/mcp](https://twiggy-genie-pi.vercel.app/mcp). Health and database readiness checks are available at `/health` and `/ready`.
+- `Dockerfile` and `docker-compose.yml` provide a reproducible local stack. Runtime databases and `.env` files are excluded by `.gitignore`.
+- Published to the public repository the user specified at [chaitanya-maddala-236/Twiggy-Genie](https://github.com/chaitanya-maddala-236/Twiggy-Genie) on `main`.
+- Database schema creation is handled by SQLAlchemy at startup. Alembic migration history, production rate limiting, structured observability, and CI deployment promotion are not implemented in this prototype. Order fulfillment is simulated. Live Swiggy or Zomato menu, checkout, dispatch, and tracking integrations need partner API access.
 - Weather suggestions use Open-Meteo when reachable and fall back cleanly when unavailable. The location is the user's city center unless profile coordinates are provided.
 - Web Speech support depends on browser support and permissions. Voice controls do not grant permission automatically.
