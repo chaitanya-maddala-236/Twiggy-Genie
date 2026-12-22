@@ -9,6 +9,7 @@ const state = {
   currentGroup: null,
   lastOrderStatuses: new Map(),
   eventController: null,
+  modalReturnFocus: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -211,6 +212,12 @@ function appendPreview(wrapper, preview, source = "chat") {
   restaurant.className = "preview-line preview-restaurant";
   restaurant.textContent = `${preview.restaurant?.name || "Restaurant"} · ${preview.eta_minutes || 0} min ETA`;
   card.append(restaurant);
+  if (state.profile?.allergens?.length) {
+    const allergyContext = document.createElement("div");
+    allergyContext.className = "preview-safety-note";
+    allergyContext.textContent = `Avoiding listed allergens: ${state.profile.allergens.join(", ")}. Menu data does not confirm cross-contact safety.`;
+    card.append(allergyContext);
+  }
   for (const item of preview.items || []) {
     const line = document.createElement("div");
     line.className = "preview-line";
@@ -220,6 +227,18 @@ function appendPreview(wrapper, preview, source = "chat") {
     price.textContent = money(item.line_total_rupees);
     line.append(label, price);
     card.append(line);
+    const safety = document.createElement("div");
+    safety.className = "preview-safety-note";
+    const dietLabel = item.veg_type === "veg" ? "Vegetarian" : item.veg_type === "egg" ? "Contains egg" : "Non-vegetarian";
+    const jainLabel = item.jain_friendly ? " · marked Jain-friendly" : "";
+    if (!Array.isArray(item.allergens)) {
+      safety.textContent = `${dietLabel}${jainLabel} · Allergen information unavailable. Verify with the restaurant.`;
+    } else if (item.allergens.length) {
+      safety.textContent = `${dietLabel}${jainLabel} · Listed allergens: ${item.allergens.join(", ")}.`;
+    } else {
+      safety.textContent = `${dietLabel}${jainLabel} · No allergens listed. Cross-contact is not verified.`;
+    }
+    card.append(safety);
   }
   const subtotal = document.createElement("div");
   subtotal.className = "preview-line";
@@ -290,6 +309,12 @@ function appendOrderCard(wrapper, order) {
   const eta = document.createElement("div");
   eta.className = "preview-line";
   eta.textContent = `${order.restaurant?.name || "Restaurant"} · ETA ${order.eta_minutes} min`;
+  const itemSummary = document.createElement("div");
+  itemSummary.className = "preview-line order-items-line";
+  itemSummary.textContent = (order.items || []).map((item) => `${item.quantity} × ${item.name}`).join(" · ") || "Order items unavailable";
+  const address = document.createElement("div");
+  address.className = "preview-line order-address-line";
+  address.textContent = `Delivery address · ${order.delivery_address || "Not set"}`;
   const journey = document.createElement("div");
   journey.className = "order-journey";
   journey.setAttribute("aria-label", `Order ${order.order_id} delivery progress`);
@@ -324,6 +349,7 @@ function appendOrderCard(wrapper, order) {
   cancel.type = "button";
   cancel.textContent = "Cancel order";
   cancel.addEventListener("click", async () => {
+    if (!window.confirm(`Cancel order ${order.order_id}?`)) return;
     cancel.disabled = true;
     try {
       const result = await api(`/api/orders/${encodeURIComponent(order.order_id)}/cancel`, { method: "POST" });
@@ -335,7 +361,7 @@ function appendOrderCard(wrapper, order) {
       cancel.disabled = false;
     }
   });
-  card.append(title, line, eta, journey, cancel);
+  card.append(title, line, eta, itemSummary, address, journey, cancel);
   wrapper.append(card);
   updateOrderCardStatus(order.order_id, order.status);
   state.lastOrderStatuses.set(order.order_id, order.status);
@@ -432,7 +458,7 @@ function renderCart(cart) {
       counter.append(minus, qty, plus);
       const diet = document.createElement("span");
       diet.className = "diet-indicator";
-      diet.textContent = item.eligible ? "✓ CHECKED" : "! REVIEW";
+      diet.textContent = item.eligible ? "✓ RESTRICTIONS CHECKED" : "! REVIEW";
       const remove = document.createElement("button");
       remove.className = "remove-item";
       remove.type = "button";
@@ -444,6 +470,17 @@ function renderCart(cart) {
       });
       meta.append(counter, diet, remove);
       card.append(head, meta);
+      const safety = document.createElement("div");
+      safety.className = "cart-item-safety";
+      const dietLabel = item.veg_type === "veg" ? "Vegetarian" : item.veg_type === "egg" ? "Contains egg" : "Non-vegetarian";
+      if (!Array.isArray(item.allergens)) {
+        safety.textContent = `${dietLabel} · Allergen information unavailable`;
+      } else if (item.allergens.length) {
+        safety.textContent = `${dietLabel} · Listed allergens: ${item.allergens.join(", ")}`;
+      } else {
+        safety.textContent = `${dietLabel} · No allergens listed, cross-contact unknown`;
+      }
+      card.append(safety);
       itemsHost.append(card);
     }
   }
@@ -459,8 +496,8 @@ function renderCart(cart) {
 }
 
 async function refreshCart() {
-  if (!state.profile) return;
-  try { renderCart(await api("/api/cart")); } catch (error) { if (error.status !== 401) toast(error.message); }
+  if (!state.profile) return false;
+  try { renderCart(await api("/api/cart")); return true; } catch (error) { if (error.status !== 401) toast(error.message); return false; }
 }
 
 function showProfile(profile) {
@@ -472,7 +509,7 @@ function showProfile(profile) {
   $("profile-avatar").textContent = (profile.display_name || "G").trim().slice(0, 1).toUpperCase();
   $("connection-label").textContent = "PROFILE SYNCED";
   $("chat-input").disabled = false;
-  $("send-button").disabled = false;
+  $("send-button").disabled = !$("chat-input").value.trim();
   $("voice-input").disabled = !voiceRecognitionAvailable();
   $("budget-value").textContent = `${money(profile.budget)} LIMIT`;
   refreshCart();
@@ -484,7 +521,7 @@ async function loadProfile() {
   try {
     const profile = await api("/api/profile");
     showProfile(profile);
-    $("auth-modal").hidden = true;
+    closeModal($("auth-modal"));
     return true;
   } catch {
     $("connection-label").textContent = "AWAITING SESSION";
@@ -497,7 +534,7 @@ async function loadProfile() {
   }
 }
 
-function showAuth() { $("auth-modal").hidden = false; $("auth-error").textContent = ""; }
+function showAuth() { showModal("auth-modal"); $("auth-error").textContent = ""; }
 function showGuestLanding() {
   state.profile = null;
   $("landing-actions").hidden = false;
@@ -507,7 +544,40 @@ function showGuestLanding() {
   $("voice-input").disabled = true;
   $("connection-label").textContent = "AWAITING SESSION";
 }
-function showModal(id) { $(id).hidden = false; }
+function showModal(id) {
+  const modal = $(id);
+  const wasHidden = modal.hidden;
+  if (wasHidden) state.modalReturnFocus = document.activeElement;
+  modal.hidden = false;
+  if (wasHidden) {
+    const firstField = [...modal.querySelectorAll("input, select, textarea")].find((field) => !field.disabled && field.getClientRects().length > 0);
+    (firstField || modal.querySelector("button:not([disabled])"))?.focus();
+  }
+}
+function closeModal(modal) {
+  if (!modal) return;
+  modal.hidden = true;
+  const returnFocus = state.modalReturnFocus;
+  state.modalReturnFocus = null;
+  if (returnFocus instanceof HTMLElement && returnFocus.isConnected) returnFocus.focus();
+}
+document.addEventListener("keydown", (event) => {
+  const modal = [...document.querySelectorAll(".modal-backdrop")].find((candidate) => !candidate.hidden);
+  if (!modal) return;
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeModal(modal);
+    return;
+  }
+  if (event.key !== "Tab") return;
+  const focusable = [...modal.querySelectorAll('button:not([disabled]):not([hidden]), input:not([disabled]):not([hidden]), select:not([disabled]):not([hidden]), textarea:not([disabled]):not([hidden]), [href], [tabindex]:not([tabindex="-1"])')]
+    .filter((element) => element.getClientRects().length > 0);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+  else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+});
 function setAuthMode(mode) {
   state.authMode = mode;
   $("login-tab").classList.toggle("selected", mode === "login");
@@ -558,7 +628,9 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
     const response = await fetch("/api/chat", { method: "POST", headers, credentials: "same-origin", body: JSON.stringify({ message, session_id: state.sessionId, language: state.language }) });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
-      throw new Error(body.error?.message || body.detail || `Request failed (${response.status})`);
+      const requestError = new Error(body.error?.message || body.detail || `Request failed (${response.status})`);
+      requestError.status = response.status;
+      throw requestError;
     }
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
@@ -601,6 +673,7 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
         if (eventName === "done") finalResult = data;
       }
     }
+    if (!finalResult) throw new Error("The response ended before Genie could confirm the result.");
     if (finalResult) {
       const hasSearchTrace = toolCalls.some((call) => call.tool === "search_restaurants");
       if (hasSearchTrace) {
@@ -625,10 +698,31 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
     }
   } catch (error) {
     thinking.remove();
-    bubble.textContent = `I hit a connection issue. ${error.message}`;
+    bubble.textContent = error.status === 401
+      ? "Your session needs a fresh sign-in. I've kept your message below so you can continue after signing in."
+      : `I couldn't confirm the result. ${error.message} I've kept your message. Refresh the cart before trying again so we don't repeat an item.`;
+    const input = $("chat-input");
+    if (!input.value.trim()) input.value = message;
+    input.style.height = "auto";
+    input.style.height = `${Math.min(input.scrollHeight, 120)}px`;
+    $("send-button").disabled = !input.value.trim() || !state.profile;
+    if (error.status === 401) showAuth();
+    if (state.profile && error.status !== 401) {
+      const refresh = document.createElement("button");
+      refresh.type = "button";
+      refresh.className = "recovery-button";
+      refresh.textContent = "Refresh cart before retrying";
+      refresh.addEventListener("click", async () => {
+        refresh.disabled = true;
+        const refreshed = await refreshCart();
+        if (refreshed) toast("Cart checked. Review it before retrying your message.");
+        refresh.disabled = false;
+      });
+      wrapper.append(refresh);
+    }
   } finally {
     $("connection-label").textContent = "PROFILE SYNCED";
-    $("send-button").disabled = !state.profile;
+    $("send-button").disabled = !state.profile || !$("chat-input").value.trim();
     $("chat-input").focus();
   }
 }
@@ -885,7 +979,7 @@ async function checkoutGroup() {
     renderCart(result.cart);
     const preview = await api("/api/orders/preview", { method: "POST" });
     appendPreviewMessage(preview);
-    $("group-modal").hidden = true;
+    closeModal($("group-modal"));
     toast("Group order loaded for host review");
   } catch (error) { $("group-error").textContent = error.message; }
 }
@@ -941,7 +1035,7 @@ async function submitAuth(event) {
     if (result.token) { state.token = result.token; sessionStorage.setItem("tg_token", result.token); }
     state.profile = result.user;
     showProfile(result.user);
-    $("auth-modal").hidden = true;
+    closeModal($("auth-modal"));
     await tryJoinDeepLink();
     toast(`Welcome, ${result.user.display_name}`);
   } catch (error) { $("auth-error").textContent = error.message; }
@@ -953,7 +1047,7 @@ async function launchDemo() {
     state.token = result.token;
     sessionStorage.setItem("tg_token", result.token);
     await loadProfile();
-    $("auth-modal").hidden = true;
+    closeModal($("auth-modal"));
     await tryJoinDeepLink();
     toast("Demo profile ready · peanut restriction on");
   } catch (error) { $("auth-error").textContent = error.message; toast(error.message); }
@@ -987,19 +1081,25 @@ $("login-tab").addEventListener("click", () => setAuthMode("login"));
 $("signup-tab").addEventListener("click", () => setAuthMode("signup"));
 $("auth-form").addEventListener("submit", submitAuth);
 $("demo-button").addEventListener("click", launchDemo);
-$("signout-button").addEventListener("click", async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch {} state.token = null; sessionStorage.removeItem("tg_token"); sessionStorage.removeItem("tg_session_id"); $("profile-modal").hidden = true; $("auth-modal").hidden = true; $("message-list").replaceChildren(); $("welcome-block").hidden = false; setJourneyStage("craving"); showGuestLanding(); });
+$("signout-button").addEventListener("click", async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch {} state.token = null; sessionStorage.removeItem("tg_token"); sessionStorage.removeItem("tg_session_id"); closeModal($("profile-modal")); closeModal($("auth-modal")); $("message-list").replaceChildren(); $("welcome-block").hidden = false; setJourneyStage("craving"); showGuestLanding(); });
 $("edit-profile-button").addEventListener("click", editProfile);
 $("profile-edit-form").addEventListener("submit", submitProfileEdit);
 $("chat-form").addEventListener("submit", (event) => { event.preventDefault(); sendChat($("chat-input").value); });
 $("chat-input").addEventListener("input", (event) => { event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`; $("send-button").disabled = !event.target.value.trim() || !state.profile; });
 $("chat-input").addEventListener("keydown", (event) => { if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); $("chat-form").requestSubmit(); } });
 document.querySelectorAll("[data-prompt]").forEach((button) => button.addEventListener("click", () => sendChat(button.dataset.prompt)));
-document.querySelectorAll("[data-close-modal]").forEach((button) => button.addEventListener("click", () => button.closest(".modal-backdrop").hidden = true));
+document.querySelectorAll("[data-close-modal]").forEach((button) => button.addEventListener("click", () => closeModal(button.closest(".modal-backdrop"))));
 $("preview-button").addEventListener("click", reviewCart);
 $("cart-refresh").addEventListener("click", refreshCart);
 $("clear-cart").addEventListener("click", async () => { try { renderCart(await api("/api/cart", { method: "DELETE" })); toast("Cart cleared"); } catch (error) { toast(error.message); } });
-$("mobile-cart-toggle").addEventListener("click", () => $("cart-panel").classList.toggle("open"));
-$("cart-close").addEventListener("click", () => $("cart-panel").classList.remove("open"));
+$("mobile-cart-toggle").addEventListener("click", () => {
+  const open = $("cart-panel").classList.toggle("open");
+  $("mobile-cart-toggle").setAttribute("aria-expanded", String(open));
+});
+$("cart-close").addEventListener("click", () => {
+  $("cart-panel").classList.remove("open");
+  $("mobile-cart-toggle").setAttribute("aria-expanded", "false");
+});
 $("language-select").value = state.language;
 $("voice-output").checked = state.voiceOutput;
 $("language-select").addEventListener("change", (event) => { state.language = event.target.value; localStorage.setItem("tg_language", state.language); });

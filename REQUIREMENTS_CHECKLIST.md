@@ -9,7 +9,7 @@ Status reflects the deployed prototype and verification run on 2026-12-22. The a
 | M1. Signup/login, profile, preferences, per-user carts and orders | Implemented | `/api/auth/*`, `/api/profile`, session and bearer authentication, ownership checks, and isolation tests |
 | M2. Dataset, search, menus, carts, orders, ETA, lifecycle, closed-restaurant rules | Implemented | 120 restaurants and 3,000 dishes in `app/seed.py`, commerce validation, distance-based ETA, order simulator, and API tests |
 | M3. Authenticated Streamable HTTP MCP, eight tools, confirmation ID | Implemented and production-smoke-tested | `/mcp`, typed schemas, bearer auth, single-use expiring checkout confirmations, and `scripts/mcp_smoke.py` against production |
-| M4. Natural-language ordering, multi-turn edits, clarification, preview and consent | Implemented | Genie and the optional Groq tool-calling path use the shared registered MCP handlers. The backend confirmation gate is tested. |
+| M4. Natural-language ordering, multi-turn edits, clarification, preview and consent | Implemented | Genie and the optional Groq tool-calling path use the shared registered MCP handlers. Ambiguous acknowledgements do not place orders, a new request invalidates an earlier preview, and quantity edits require one unambiguous active cart item. |
 | M5. Diet, allergen, budget, restaurant-state and prompt-injection guardrails | Implemented in server code | Commerce validation and agent-level checks. Catalog text is treated as data, and allergen/diet failures are covered by tests and the evaluation set. |
 | M6. At least 25 sample intents with success, violations, calls, latency and cost | Implemented | 40-intent run in `reports/evaluation.json`; 40/40 task success, no safety or constraint violations, 13.45 average tool calls, $0 deterministic-fallback cost |
 | G1. Streaming with readable tool-call trace | Implemented | SSE `/api/chat`, compact progress messages, and chat token events |
@@ -32,6 +32,8 @@ Status reflects the deployed prototype and verification run on 2026-12-22. The a
 | Meal-aware breakfast, lunch and dinner discovery | Implemented | Recommendations use the supplied catalog and current city, profile and availability constraints. Missing menu items are reported as unavailable. |
 | Alternatives and safe replacement | Implemented | Up to three eligible alternatives can be offered. A chosen item is revalidated and previewed again. |
 | Cyberpunk landing, illustrations and motion | Implemented | Landing page, Genie entrance, dish-category art, order journey and status art with reduced-motion support |
+| User trust and recovery details | Implemented | Checkout items show diet and catalog allergen notes, the UI explains cross-contact limits, failed chat responses preserve the draft, and modals restore keyboard focus |
+| Browser favicon | Implemented | Original Twiggy Genie SVG favicon at `web/assets/favicon.svg` |
 | Public repository and live deployment | Deployed | Public GitHub `chaitanya-maddala-236/Twiggy-Genie`; Vercel production app backed by managed Neon PostgreSQL |
 | Groq tool-calling agent | Implemented in code, optional in deployment | Configure `GROQ_API_KEY` as a Vercel server-side secret to enable it. Without that setting, production uses the deterministic fallback. The local eval intentionally measures the deterministic path. |
 | Live Swiggy/Zomato providers | Not available | Partner access and credentials were not provided. Current catalog, checkout and delivery are simulated. See [provider integration readiness](PROVIDER_INTEGRATION.md). |
@@ -39,11 +41,11 @@ Status reflects the deployed prototype and verification run on 2026-12-22. The a
 
 ## Verification run
 
-- `python -m pytest -q` — 25 passed
+- `python -m pytest -q` — 27 passed
 - `node --check web/app.js` — passed
 - `python -m compileall -q app tests scripts` — passed
 - `git diff --check` — passed
-- `python -m app.evaluation --limit 40 --out reports/evaluation.json` — 40/40 task success, zero safety or constraint violations
+- `python -m app.evaluation --limit 40 --out reports/evaluation.json` — 40/40 task success, zero safety or constraint violations, 333.19 ms average local latency
 - `python scripts/mcp_smoke.py` against `https://twiggy-genie-pi.vercel.app/mcp` — authenticated discovery, menu lookup, cart add/view, preview, place, track and cancel all passed
 - Production `GET /health` and `GET /ready` — passed, database connected
 - Groq tool-calling tests — passed with mocked provider responses. A live Groq account call was not part of the reproducible eval.

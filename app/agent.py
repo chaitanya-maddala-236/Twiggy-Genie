@@ -21,8 +21,21 @@ from .mcp_server import (
 )
 
 
-YES_WORDS = {"yes", "y", "confirm", "confirm order", "place it", "go ahead", "do it", "looks good"}
-NO_WORDS = {"no", "n", "cancel", "stop", "not now"}
+def normalize_confirmation(text: str) -> str:
+    return " ".join(re.sub(r"[^\w]+", " ", text.casefold(), flags=re.UNICODE).split())
+
+
+YES_WORDS = {normalize_confirmation(value) for value in (
+    "yes", "y", "confirm", "confirm order", "place it", "go ahead", "do it",
+    "yes place the order", "yes place order", "go ahead and order", "confirm and place the order",
+    "haan", "ha",
+)}
+NO_WORDS = {normalize_confirmation(value) for value in (
+    "no", "n", "cancel", "stop", "not now", "no don't place it", "don't place it",
+)}
+AMBIGUOUS_CONFIRMATION_WORDS = {normalize_confirmation(value) for value in (
+    "looks good", "that looks good", "sounds good", "that sounds good", "okay", "ok", "great", "perfect",
+)}
 STOPWORDS = {
     "order", "something", "food", "please", "want", "get", "me", "for", "two", "under", "below", "less", "than", "arrives", "arrive", "in", "minutes", "minute", "within", "maximum", "max", "budget", "no", "without", "allergic", "allergy", "i", "am", "is", "a", "an", "the", "that", "my", "and", "or", "to", "of", "with", "from", "at", "on", "near", "nearby", "open", "now", "today", "vegetarian", "veg", "nonveg", "non", "jain", "lunch", "dinner", "breakfast", "brunch", "morning", "evening", "supper", "nashta", "nasta", "midday", "meal", "light", "spicy", "mild", "nice", "healthy", "cheap", "affordable", "quick", "fast", "tasty", "popular", "best", "top", "rated", "rating", "whatever", "they", "recommend", "suggest", "find", "show", "search", "looking", "like", "friendly", "restaurant", "restaurants", "make", "it", "indian", "south", "north", "chinese", "italian", "continental", "mughlai", "andhra", "punjabi", "street", "seafood", "dessert", "desserts", "sweet", "sweets", "tree", "nut", "nuts", "gluten", "free", "dairy", "peanuts", "peanut", "egg", "soy", "office", "people", "person", "family", "kid", "kids", "child", "children", "team", "friends", "city", "bangalore", "bengaluru", "mumbai", "bombay", "delhi", "hyderabad", "chennai", "madras", "pune",
 }
@@ -58,6 +71,9 @@ def _parse_quantity(text: str, default: int = 1) -> int:
     if match:
         return max(1, min(20, int(match.group(1))))
     words = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10}
+    match = re.search(r"\b(?:make it|make that)\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b", text)
+    if match:
+        return words[match.group(1)]
     for pattern in (
         r"\bfor\s+(one|two|three|four|five|six|seven|eight|nine|ten)\b",
         r"\b(one|two|three|four|five|six|seven|eight|nine|ten)\s+(?:orders?|items?|portions?|servings?|biryanis?|plates?|thalis?|people)\b",
@@ -238,6 +254,18 @@ def _invoke_tool(user_id: str, tool, *args, **kwargs):
         mcp_user_id.reset(context_token)
 
 
+def _set_single_cart_quantity(db: Session, user_id: str, quantity: int) -> tuple[str, dict[str, Any], str | None]:
+    cart = commerce.serialize_cart(db, user_id)
+    items = cart.get("items", [])
+    if not items:
+        return "empty", cart, None
+    if len(items) != 1:
+        return "multiple", cart, None
+    dish_id = items[0]["dish_id"]
+    updated = commerce.set_cart_quantity(db, user_id, dish_id, quantity)
+    return "updated", updated, dish_id
+
+
 def _candidate_is_allowed(profile: UserProfile, dish: Dish, diet: str, allergen_set: set[str]) -> bool:
     if diet == "veg" and dish.veg_type != "veg":
         return False
@@ -282,6 +310,7 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
     state = dict(conversation.state or {})
     log: list[dict[str, Any]] = []
     lower = text.lower().strip().rstrip(".! ")
+    consent = normalize_confirmation(text)
     profile = commerce.profile_for(db, user_id)
     confirmed_high_value_request = False
 
@@ -337,20 +366,48 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
         db.commit()
         return {"session_id": conversation.id, "text": f"Your delivery profile is set to {profile.city}, while you asked for {requested_city}. Update your delivery city in Preferences before I search there.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
 
-    if lower in YES_WORDS and state.get("pending_high_value_request"):
+    if consent in YES_WORDS and state.get("pending_high_value_request"):
         pending_request = state.pop("pending_high_value_request")
         text = pending_request["message"]
         lower = text.lower().strip().rstrip(".! ")
+        consent = normalize_confirmation(text)
         confirmed_high_value_request = True
 
-    if lower in NO_WORDS and (state.get("pending_high_value") or state.get("pending_order_confirmation")):
+    if consent in AMBIGUOUS_CONFIRMATION_WORDS and (
+        state.get("pending_order_confirmation") or state.get("pending_high_value") or state.get("pending_high_value_request") or state.get("pending_high_value_cart")
+    ):
+        if state.get("pending_order_confirmation"):
+            message_text = "I'm glad it looks good. Would you like me to place this order? Reply ‘yes, place the order’ or ‘no, don't place it’."
+        else:
+            message_text = "I'm glad it looks good. Should I prepare the full order preview? You will still review it and confirm placement separately."
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": message_text, "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+
+    if consent in NO_WORDS and (state.get("pending_high_value") or state.get("pending_order_confirmation") or state.get("pending_high_value_request") or state.get("pending_high_value_cart")):
         state.pop("pending_high_value", None)
         state.pop("pending_order_confirmation", None)
+        state.pop("pending_high_value_request", None)
+        state.pop("pending_high_value_cart", None)
         conversation.state = state
         db.commit()
         return {"session_id": conversation.id, "text": "Understood. I left the order unplaced. You can ask me to change the cart or find something else.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False}
 
-    if lower in YES_WORDS and state.get("pending_high_value"):
+    if consent in YES_WORDS and state.get("pending_high_value_cart"):
+        state.pop("pending_high_value_cart", None)
+        try:
+            preview = _invoke_tool(user_id, mcp_preview_order)
+        except commerce.CommerceError as error:
+            conversation.state = state
+            db.commit()
+            return {"session_id": conversation.id, "text": f"I couldn't prepare that preview. {error.message}", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False}
+        _call(log, "preview_order", f"Preview ready for ₹{preview['total_rupees']}")
+        state["pending_order_confirmation"] = preview["confirmation_id"]
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": f"Thanks. The high-value total is approved for review. Check the ₹{preview['total_rupees']} preview and reply yes to place it.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
+
+    if consent in YES_WORDS and state.get("pending_high_value"):
         pending = state.pop("pending_high_value")
         dish = db.get(Dish, pending["dish_id"])
         if dish is None:
@@ -362,7 +419,7 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
         preview = _first_order_preview(db, user_id, conversation, dish, pending["quantity"], pending["total_rupees"], log)
         return {"session_id": conversation.id, "text": f"Thanks. The high-value amount is approved for review. Please check the full cart preview at ₹{preview['total_rupees']} and reply yes to place it.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
 
-    if lower in YES_WORDS and state.get("pending_order_confirmation"):
+    if consent in YES_WORDS and state.get("pending_order_confirmation"):
         _call(log, "place_order", "Submitting the confirmed order")
         order = _invoke_tool(user_id, mcp_place_order, state["pending_order_confirmation"])
         conversation.state = {"last_dish_id": state.get("last_dish_id"), "last_dish_name": state.get("last_dish_name"), "last_order_id": order["order_id"]}
@@ -374,6 +431,8 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
         state.pop("pending_alternative_choices", None)
     if state.get("pending_high_value"):
         state.pop("pending_high_value", None)
+    state.pop("pending_high_value_request", None)
+    state.pop("pending_high_value_cart", None)
 
     if lower in {"track", "track my order", "where is my order", "order status"} and state.get("last_order_id"):
         _call(log, "track_order", f"Looking up {state['last_order_id']}")
@@ -387,21 +446,41 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
         db.commit()
         return {"session_id": conversation.id, "text": "What kind of meal sounds good, and do you have a budget or dietary preference for it?", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
 
-    if re.match(r"^(make it two|make it \d+|make that two|same again)$", lower):
-        last_dish_id = state.get("last_dish_id")
-        if not last_dish_id:
+    quantity_match = re.fullmatch(r"(?:make it|make that)\s+(?:one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})", lower)
+    if quantity_match:
+        quantity = _parse_quantity(lower, default=2)
+        try:
+            cart_state, current_cart, dish_id = _set_single_cart_quantity(db, user_id, quantity)
+        except commerce.CommerceError as error:
             conversation.state = state
             db.commit()
-            return {"session_id": conversation.id, "text": "What would you like me to make two of? Tell me the dish or restaurant.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
-        dish = db.get(Dish, last_dish_id)
+            return {"session_id": conversation.id, "text": f"I couldn't update the cart. {error.message}", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False}
+        if cart_state != "updated" or not dish_id:
+            prompt = (
+                "Your cart has more than one item. Which item should I set to that quantity? I left the cart unchanged."
+                if cart_state == "multiple"
+                else "I don't have one selected cart item to change. Tell me which dish and how many you'd like."
+            )
+            conversation.state = state
+            db.commit()
+            return {"session_id": conversation.id, "text": prompt, "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
+        dish = db.get(Dish, dish_id)
         if not dish:
             raise commerce.CommerceError("ITEM_UNAVAILABLE", "That dish is no longer available.")
         try:
-            commerce.clear_cart(db, user_id)
-            preview = _first_order_preview(db, user_id, conversation, dish, 2, profile.budget_rupees, log)
+            if current_cart["total_rupees"] > 2000:
+                state["pending_high_value_cart"] = {"cart_total": current_cart["total_rupees"]}
+                conversation.state = state
+                db.commit()
+                return {"session_id": conversation.id, "text": f"This cart totals ₹{current_cart['total_rupees']}, above ₹2,000. Confirm that I should prepare the full preview. I will still ask before placing the order.", "tool_calls": log, "cart": current_cart, "order": None, "clarification_required": False, "high_value_confirmation_required": True}
+            preview = _invoke_tool(user_id, mcp_preview_order)
         except commerce.CommerceError as error:
             return {"session_id": conversation.id, "text": f"I couldn't update the cart. {error.message}", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False}
-        return {"session_id": conversation.id, "text": f"I changed the cart to two {dish.name} items. Review the ₹{preview['total_rupees']} preview and reply yes to place the order.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
+        _call(log, "preview_order", f"Preview ready for ₹{preview['total_rupees']}")
+        state.update({"pending_order_confirmation": preview["confirmation_id"], "last_dish_id": dish.id, "last_dish_name": dish.name})
+        conversation.state = state
+        db.commit()
+        return {"session_id": conversation.id, "text": f"I changed the cart to {quantity} × {dish.name}. Review the ₹{preview['total_rupees']} preview and reply yes to place the order.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
 
     if "usual" in lower:
         previous_orders = db.scalars(select(Order).where(Order.user_id == user_id).order_by(Order.created_at.desc()).limit(20)).all()

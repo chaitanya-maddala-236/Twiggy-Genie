@@ -43,6 +43,11 @@ def test_groq_tool_caller_previews_then_waits_for_yes(client, user_factory, monk
         assert [call["tool"] for call in result["tool_calls"]] == ["search_restaurants", "get_menu", "add_to_cart", "preview_order"]
         session_id = result["session_id"]
 
+        ambiguous = handle_groq_chat(db, user_id, "looks good", session_id=session_id)
+        assert ambiguous["order"] is None
+        assert ambiguous["clarification_required"] is True
+        assert "place this order" in ambiguous["text"]
+
         responses = iter([
             _tool_call("add_to_cart", {"dish_id": dish_id, "quantity": 2, "max_total": 1000}),
             _tool_call("preview_order", {}, "call-2"),
@@ -54,7 +59,7 @@ def test_groq_tool_caller_previews_then_waits_for_yes(client, user_factory, monk
         assert updated["cart"]["items"][0]["quantity"] == 2
 
         # A fresh explicit yes consumes the server-held confirmation token.
-        placed = handle_groq_chat(db, user_id, "yes", session_id=session_id)
+        placed = handle_groq_chat(db, user_id, "yes, place the order", session_id=session_id)
         assert placed["order"] is not None
         assert placed["order"]["status"] == "PLACED"
 

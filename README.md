@@ -21,7 +21,7 @@ Twiggy Genie is a working local food-ordering prototype with a cyberpunk chat UI
 
 ## Visual and voice experience
 
-The app is a usable ordering workspace with profile/session controls, chat, live cart, group ordering, checkout preview, order history and status tracking. The opening screen gives new users suggested cravings, demo/sign-in actions, and a visual five-step journey. The Genie illustration enters from the upper-left and settles into its hero position. During a search, an animated Genie status stays visible for at least three seconds. Completed searches show a short menu-check summary instead of raw MCP tool names, along with up to three distinct eligible alternatives. Choosing another option rechecks availability and restrictions, replaces the current preview, and still requires explicit confirmation before an order is placed. Delivery artwork appears only for orders whose backend status is `OUT_FOR_DELIVERY` or `DELIVERED`.
+The app is a usable ordering workspace with profile/session controls, chat, live cart, group ordering, checkout preview, order history and status tracking. The opening screen gives new users suggested cravings, demo/sign-in actions, and a visual five-step journey. The Genie illustration enters from the upper-left and settles into its hero position. During a search, an animated Genie status stays visible for at least three seconds. Completed searches show a short menu-check summary instead of raw MCP tool names, along with up to three distinct eligible alternatives. Choosing another option rechecks availability and restrictions, replaces the current preview, and still requires explicit confirmation before an order is placed. Ambiguous acknowledgements do not place orders, and a new request invalidates a previous preview. Delivery artwork appears only for orders whose backend status is `OUT_FOR_DELIVERY` or `DELIVERED`. A Twiggy Genie SVG favicon is included for browser tabs.
 
 Illustrations in `web/assets/` share a cream-and-saffron Genie style. Available category art covers paneer, dosa, chicken biryani, and vegetable biryani. The source catalog does not include restaurant photography, so these are explicitly labeled category illustrations and are not presented as exact photos of a restaurant dish. The visual system uses CSS motion for the Genie, journey stages, tool traces, cards and delivery state, with reduced-motion preferences honored.
 
@@ -112,7 +112,7 @@ Latest local run, 2026-12-22
 | Task success | 100% |
 | Constraint violations | 0 |
 | Average tool calls | 13.45 |
-| Average chat request latency | 420.93 ms |
+| Average chat request latency | 333.19 ms |
 | Estimated LLM cost | $0.0000 |
 
 Latency is local TestClient timing and the cost is zero because the reproducible eval runs with the deterministic fallback and does not call an LLM provider. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).

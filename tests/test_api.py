@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -12,6 +13,10 @@ from app.db import Dish, Order, OrderConfirmation, Restaurant, SessionLocal, utc
 from app.mcp_server import mcp
 from app.seed import initialize_catalog
 from app.security import token_digest
+
+
+def _chat_result(response):
+    return json.loads(next(line[6:] for line in response.text.splitlines() if line.startswith("data: {") and '"session_id"' in line))
 
 
 def test_catalog_initialization_is_repeatable():
@@ -208,6 +213,44 @@ def test_hinglish_multiturn_order_and_preference_memory(client, user_factory):
     usual_result = __import__("json").loads(next(line[6:] for line in usual.text.splitlines() if line.startswith("data: {") and '"session_id"' in line))
     assert usual_result["preview"]["confirmation_id"]
     assert "past order" in usual_result["text"]
+
+
+def test_ambiguous_preview_response_never_places_order_and_explicit_yes_does(client, user_factory):
+    headers = user_factory("veg", [], "Bengaluru", 3000)
+    first = _chat_result(client.post("/api/chat", headers=headers, json={"message": "Order Idli Sambar under ₹500"}))
+    assert first["preview"]["confirmation_id"]
+
+    ambiguous = _chat_result(client.post("/api/chat", headers=headers, json={"message": "Looks good", "session_id": first["session_id"]}))
+    assert ambiguous["order"] is None
+    assert ambiguous["clarification_required"] is True
+    assert "place this order" in ambiguous["text"]
+    assert ambiguous["cart"]["items"]
+
+    confirmed = _chat_result(client.post("/api/chat", headers=headers, json={"message": "Yes, place the order", "session_id": first["session_id"]}))
+    assert confirmed["order"]["status"] == "PLACED"
+
+    stale_quantity = _chat_result(client.post("/api/chat", headers=headers, json={"message": "make it two", "session_id": first["session_id"]}))
+    assert stale_quantity["order"] is None
+    assert stale_quantity["clarification_required"] is True
+    assert stale_quantity["cart"]["items"] == []
+
+
+def test_quantity_edit_requires_one_active_cart_item(client, user_factory):
+    headers = user_factory("veg", [], "Bengaluru", 5000)
+    with SessionLocal() as db:
+        restaurant = db.scalar(select(Restaurant).where(Restaurant.city == "Bengaluru", Restaurant.is_open.is_(True)))
+        dishes = db.scalars(select(Dish).where(Dish.restaurant_id == restaurant.id, Dish.veg_type == "veg").limit(2)).all()
+        dish_ids = [dish.id for dish in dishes]
+    assert len(dish_ids) == 2
+    for dish_id in dish_ids:
+        assert client.post("/api/cart/items", headers=headers, json={"dish_id": dish_id, "quantity": 1}).status_code == 200
+    before = client.get("/api/cart", headers=headers).json()
+
+    result = _chat_result(client.post("/api/chat", headers=headers, json={"message": "make it two"}))
+    after = client.get("/api/cart", headers=headers).json()
+    assert result["clarification_required"] is True
+    assert "more than one item" in result["text"]
+    assert [(item["dish_id"], item["quantity"]) for item in after["items"]] == [(item["dish_id"], item["quantity"]) for item in before["items"]]
 
 
 def test_hinglish_voice_transcript_accepts_devanagari_and_romanized_text():

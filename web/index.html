@@ -5,10 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#080b14" />
   <title>Twiggy Genie — Food, on your terms</title>
+  <link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg?v=ux-trust-6" />
+  <link rel="apple-touch-icon" href="/static/assets/favicon.svg?v=ux-trust-6" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=genie-choice-cards-5" />
+  <link rel="stylesheet" href="/static/styles.css?v=ux-trust-6" />
 </head>
 <body>
   <div class="ambient ambient-a" aria-hidden="true"></div>
@@ -37,7 +39,7 @@
       <header class="topbar">
         <div class="breadcrumb"><span class="breadcrumb-muted">GENIE</span><span class="slash">/</span><span id="topbar-title">NEW ORDER</span></div>
         <div class="topbar-status"><span class="status-pulse"></span><span id="connection-label">AWAITING SESSION</span></div>
-        <button class="mobile-cart-button" id="mobile-cart-toggle" type="button">Cart <span id="mobile-cart-count">0</span></button>
+        <button class="mobile-cart-button" id="mobile-cart-toggle" type="button" aria-controls="cart-panel" aria-expanded="false">Cart <span id="mobile-cart-count">0</span></button>
       </header>
 
       <section class="chat-stage" aria-label="Genie conversation">
@@ -130,7 +132,8 @@
           <label>Delivery address<input name="address" autocomplete="street-address" placeholder="Street and area" /></label>
           <label>Diet preference<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">No restriction</option></select></label>
           <label>Default budget in ₹<input name="budget" type="number" min="1" value="500" /></label>
-          <label>Allergens, comma separated<input name="allergens" placeholder="peanut, dairy" /></label>
+          <label>Allergens to avoid, comma separated<input name="allergens" placeholder="peanut, dairy" /></label>
+          <p class="form-hint">Genie filters listed ingredients. Menus may not include kitchen cross-contact details, so verify medical allergies with the restaurant.</p>
         </div>
         <div class="form-error" id="auth-error" role="alert"></div>
         <button class="preview-button auth-submit" type="submit"><span id="auth-submit-label">Sign in</span><span>↗</span></button>
@@ -151,7 +154,8 @@
         <label>Delivery address<input name="address" autocomplete="street-address" /></label>
         <label>Diet preference<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">No restriction</option></select></label>
         <label>Default budget in ₹<input name="budget" type="number" min="1" /></label>
-        <label>Allergens, comma separated<input name="allergens" /></label>
+        <label>Allergens to avoid, comma separated<input name="allergens" /></label>
+        <p class="form-hint">Genie filters listed ingredients. Menu data cannot confirm kitchen cross-contact safety.</p>
         <button class="preview-button" type="submit"><span>Save preferences</span><span>↗</span></button>
       </form>
       <button class="demo-button" id="edit-profile-button" type="button">Edit preferences <span>↗</span></button>
@@ -180,6 +184,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=genie-choice-cards-5" defer></script>
+  <script src="/static/app.js?v=ux-trust-6" defer></script>
 </body>
 </html>
