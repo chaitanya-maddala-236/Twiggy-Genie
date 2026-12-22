@@ -13,12 +13,12 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -61,6 +61,14 @@ class SignupRequest(BaseModel):
     latitude: float | None = None
     longitude: float | None = None
 
+    @model_validator(mode="after")
+    def validate_coordinates(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Latitude and longitude must be supplied together.")
+        if self.latitude is not None and not (-90 <= self.latitude <= 90 and -180 <= self.longitude <= 180):
+            raise ValueError("Coordinates are outside valid latitude/longitude ranges.")
+        return self
+
 
 class LoginRequest(BaseModel):
     email: str
@@ -91,6 +99,10 @@ class CartQuantityRequest(BaseModel):
 
 class ConfirmationRequest(BaseModel):
     confirmation_id: str
+
+
+class OrderPreviewRequest(BaseModel):
+    high_value_approved: bool = False
 
 
 class ChatRequest(BaseModel):
@@ -196,6 +208,8 @@ def ready(db: Annotated[Session, Depends(get_session)]):
 
 @app.post("/api/eval/token")
 def eval_token(payload: EvalTokenRequest, db: Annotated[Session, Depends(get_session)]):
+    if payload.city not in commerce.CITY_CENTERS:
+        raise HTTPException(status_code=422, detail="City must match one of the six seeded dataset cities.")
     _, token, _ = create_user(
         db,
         email=f"eval-{token_digest(os.urandom(24).hex())[:20]}@twiggy.local",
@@ -209,6 +223,12 @@ def eval_token(payload: EvalTokenRequest, db: Annotated[Session, Depends(get_ses
 
 @app.post("/api/auth/signup")
 def signup(payload: SignupRequest, request: Request, response: Response, db: Annotated[Session, Depends(get_session)]):
+    if payload.city not in commerce.CITY_CENTERS:
+        raise HTTPException(status_code=422, detail="City must match one of the six seeded dataset cities.")
+    if (payload.latitude is None) != (payload.longitude is None):
+        raise HTTPException(status_code=422, detail="Latitude and longitude must be supplied together.")
+    if payload.latitude is not None and not (-90 <= payload.latitude <= 90 and -180 <= payload.longitude <= 180):
+        raise HTTPException(status_code=422, detail="Coordinates are outside valid latitude/longitude ranges.")
     email = payload.email.strip().lower()
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status_code=409, detail="An account with that email already exists.")
@@ -259,6 +279,15 @@ def read_profile(user: Annotated[User, Depends(current_user)]):
 @app.patch("/api/profile")
 def update_profile(payload: ProfileUpdate, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
     changes = payload.model_dump(exclude_unset=True)
+    city = changes.get("city", user.profile.city)
+    latitude = changes.get("latitude", user.profile.latitude)
+    longitude = changes.get("longitude", user.profile.longitude)
+    if city not in commerce.CITY_CENTERS:
+        raise HTTPException(status_code=422, detail="City must match one of the six seeded dataset cities.")
+    if (latitude is None) != (longitude is None):
+        raise HTTPException(status_code=422, detail="Latitude and longitude must be supplied together.")
+    if latitude is not None and not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        raise HTTPException(status_code=422, detail="Coordinates are outside valid latitude/longitude ranges.")
     if "display_name" in changes and changes["display_name"] is not None:
         user.display_name = changes.pop("display_name")
     profile_fields = {"city": "city", "address": "address", "diet": "diet", "allergens": "allergens", "budget": "budget_rupees", "latitude": "latitude", "longitude": "longitude"}
@@ -277,9 +306,10 @@ def restaurants(
     cuisine: str | None = None,
     min_rating: float | None = None,
     max_eta_minutes: int | None = None,
+    max_total: int | None = Query(default=None, ge=1, le=100000),
     limit: int = 20,
 ):
-    return get_commerce_provider().search_restaurants(db, user.id, city=city, cuisine=cuisine, min_rating=min_rating, max_eta_minutes=max_eta_minutes, limit=limit)
+    return get_commerce_provider().search_restaurants(db, user.id, city=city, cuisine=cuisine, min_rating=min_rating, max_eta_minutes=max_eta_minutes, max_total=max_total, limit=limit)
 
 
 @app.get("/api/restaurants/{restaurant_id}/menu")
@@ -313,8 +343,8 @@ def cart_clear(user: Annotated[User, Depends(current_user)], db: Annotated[Sessi
 
 
 @app.post("/api/orders/preview")
-def order_preview(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return get_commerce_provider().preview_order(db, user.id)
+def order_preview(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)], payload: OrderPreviewRequest | None = None):
+    return get_commerce_provider().preview_order(db, user.id, high_value_approved=bool(payload and payload.high_value_approved))
 
 
 @app.post("/api/orders")
@@ -412,25 +442,35 @@ def order_history(user: Annotated[User, Depends(current_user)], db: Annotated[Se
 
 
 @app.post("/api/chat")
-def chat(payload: ChatRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+def chat(payload: ChatRequest, request: Request, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
     try:
         provider_mode = llm_provider_mode()
     except LLMConfigurationError as error:
         logger.error("LLM request blocked by configuration [%s]: %s", error.code, error.message)
         return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
-    if provider_mode == "groq":
-        try:
-            result = handle_groq_chat(db, user.id, payload.message, payload.session_id, language=payload.language, provider=GroqProvider.from_environment())
-        except LLMConfigurationError as error:
-            logger.error("LLM request blocked by configuration [%s]: %s", error.code, error.message)
-            return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
-        except LLMProviderError as error:
-            logger.error("Configured LLM request failed [%s]: %s", error.code, error.message)
-            return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
-        result["llm_provider"] = "groq"
-    else:
-        result = handle_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
-        result["llm_provider"] = "local_deterministic"
+    authorization = request.headers.get("authorization", "")
+    token = authorization.partition(" ")[2] if authorization.lower().startswith("bearer ") else request.cookies.get("tg_session", "")
+    from .mcp_client import mcp_bearer_token, mcp_call_count
+    context_token = mcp_bearer_token.set(token or None)
+    count_token = mcp_call_count.set(0)
+    try:
+        if provider_mode == "groq":
+            try:
+                result = handle_groq_chat(db, user.id, payload.message, payload.session_id, language=payload.language, provider=GroqProvider.from_environment())
+            except LLMConfigurationError as error:
+                logger.error("LLM request blocked by configuration [%s]: %s", error.code, error.message)
+                return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
+            except LLMProviderError as error:
+                logger.error("Configured LLM request failed [%s]: %s", error.code, error.message)
+                return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
+            result["llm_provider"] = "groq"
+        else:
+            result = handle_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
+            result["llm_provider"] = "local_deterministic"
+        result["mcp_calls"] = mcp_call_count.get()
+    finally:
+        mcp_bearer_token.reset(context_token)
+        mcp_call_count.reset(count_token)
     if payload.language == "hinglish":
         result["text"] = localize_hinglish(result.get("text", ""))
 

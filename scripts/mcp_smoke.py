@@ -55,6 +55,8 @@ async def main() -> None:
 
                 cart = result_json(await session.call_tool("add_to_cart", {"dish_id": dish["id"], "quantity": 1, "max_total": 500}))
                 assert cart["items"], "Dish did not appear in cart"
+                viewed_cart = result_json(await session.call_tool("view_cart", {}))
+                assert viewed_cart["cart_id"] == cart["cart_id"] and viewed_cart["items"], "view_cart did not return the user's active cart"
                 preview = result_json(await session.call_tool("preview_order", {}))
                 confirmation_id = preview.get("confirmation_id")
                 assert confirmation_id, "Preview did not return a confirmation ID"

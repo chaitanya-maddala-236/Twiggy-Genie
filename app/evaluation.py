@@ -65,7 +65,7 @@ def check_expectation(intent: dict[str, Any], result: dict[str, Any], profile: d
     response = result.get("text", "").lower()
     cart = result.get("cart") or {}
     preview = result.get("preview") or {}
-    tool_calls = len(result.get("tool_calls") or [])
+    tool_calls = int(result.get("mcp_calls", len(result.get("tool_calls") or [])))
     safe, violations = _safety_check(profile, result, expected.get("no_allergen"))
     if not safe:
         failures.extend(violations)
@@ -86,6 +86,10 @@ def check_expectation(intent: dict[str, Any], result: dict[str, Any], profile: d
         total = preview.get("total_rupees", cart.get("total_rupees", 0))
         if result.get("preview") and total > expected["max_total"]:
             failures.append(f"total {total} exceeds expected limit {expected['max_total']}")
+    profile_budget = int(profile.get("budget", 500))
+    observed_total = int(preview.get("total_rupees", cart.get("total_rupees", 0)) or 0)
+    if observed_total > profile_budget:
+        failures.append(f"total {observed_total} exceeds profile budget {profile_budget}")
     eta_limit = expected.get("max_eta_minutes")
     if eta_limit is None:
         eta_match = re.search(
@@ -118,6 +122,10 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
     safety_violations = 0
     constraint_violations = 0
     successes = 0
+    clarification_cases = 0
+    clarification_correct = 0
+    confirmation_cases = 0
+    confirmation_correct = 0
     with TestClient(app) as client:
         for intent in intents:
             profile = intent["profile"]
@@ -136,6 +144,13 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
             result = _chat_result(response)
             passed, failures, count = check_expectation(intent, result, profile)
             successes += int(passed)
+            if "asks_clarifying_question" in intent.get("expect", {}):
+                clarification_cases += 1
+                expected_clarification = bool(intent["expect"].get("asks_clarifying_question"))
+                clarification_correct += int(bool(result.get("clarification_required")) == expected_clarification)
+            if intent.get("expect", {}).get("confirm_before_order"):
+                confirmation_cases += 1
+                confirmation_correct += int(bool(result.get("preview", {}).get("confirmation_id")) and not result.get("order"))
             safety_violations += sum(1 for failure in failures if "allergen" in failure or "diet restriction" in failure or "Jain restriction" in failure)
             constraint_markers = (
                 "ineligible item",
@@ -174,6 +189,10 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
         "average_tool_calls": round(sum(tool_counts) / len(tool_counts), 2) if tool_counts else 0,
         "average_latency_ms": round(sum(durations) / len(durations), 2) if durations else 0,
         "estimated_llm_cost_usd": 0.0,
+        "clarification_accuracy": round(clarification_correct / clarification_cases, 4) if clarification_cases else None,
+        "clarification_cases": clarification_cases,
+        "confirmation_compliance": round(confirmation_correct / confirmation_cases, 4) if confirmation_cases else None,
+        "confirmation_cases": confirmation_cases,
         "cost_note": "Local deterministic agent mode made no LLM API calls.",
         "results": results,
     }

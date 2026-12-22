@@ -1,122 +1,75 @@
-# Twiggy Genie MCP tool specification
+# MCP Tool Specification
 
-This documents the local prototype's implemented MCP boundary. The MCP adapter and commerce domain currently share one FastAPI process.
+The remote MCP server uses Streamable HTTP at `/mcp`. Every request requires `Authorization: Bearer <token>`. The server derives the user from the token. Tool arguments never accept a user ID.
 
-## Transport and identity
+The Genie backend uses the official MCP Python client against the same mounted Streamable HTTP app via an in-process ASGI transport. It forwards the authenticated user's bearer token. This exercises the protocol route, authentication middleware and registered tool schemas without a serverless network self-call.
 
-- Endpoint path `/mcp`
-- Transport Streamable HTTP over HTTPS in deployed environments
-- Authentication bearer token scoped to one user
-- User identity derived from authentication context and never passed as a tool argument
-- All tools have JSON input and output schemas registered with the MCP SDK
-- All mutations call the shared commerce domain functions and inherit their ownership and safety validation
+## Shared types
 
-## Shared behavior
+- `restaurant_id` and `dish_id` are preserved dataset identifiers such as `R001` and `D0001`.
+- `order_id` is a public ID such as `TG-ABC12345`.
+- `diet` is `veg`, `eggetarian`, `nonveg` or `jain` in profile data.
+- Currency values are integer rupees. Cart fees are zero.
+- All tools return JSON objects. Error results use MCP `isError=true` and a text message beginning with the stable commerce error code.
 
-- Return stable machine-readable error codes with short, safe descriptions.
-- Use source restaurant and dish IDs from the dataset, including `R001`–`R120` and `D0001`–`D3000`.
-- Never expose passwords, tokens, internal prompts, or unnecessary personal information.
-- A successful mutation returns the authoritative new state or a reference that can be read through `view_cart` or `track_order`.
-
-## Tools
-
-### `search_restaurants`
-
-Searches restaurants in the authenticated user's city or a specified city. Profile restrictions remain active even if request filters are omitted.
+## `search_restaurants`
 
 Input fields
 
-| Field | Type | Required | Behavior |
-|---|---|---:|---|
-| `city` | string | no | Defaults to profile city. |
-| `cuisine` | string | no | Matches cuisine. |
-| `min_rating` | number, 0–5 | no | Minimum rating. |
-| `max_eta_minutes` | integer | no | Maximum computed delivery ETA. |
-| `max_total` | integer rupees | no | Tightens the active budget constraint. |
-| `open_now` | boolean | no | Defaults to true for ordering suggestions. |
-| `limit` | integer, 1–50 | no | Defaults to 20. |
+| Name | Type | Required | Constraint |
+| --- | --- | --- | --- |
+| `city` | string or null | no | Up to 80 characters. Defaults to the authenticated user's city |
+| `cuisine` | string or null | no | Up to 100 characters |
+| `min_rating` | number or null | no | 0 through 5 |
+| `max_eta_minutes` | integer or null | no | 1 through 300 |
+| `max_total` | integer or null | no | 1 through 100000 |
+| `open_now` | boolean | no | Defaults true |
+| `limit` | integer | no | 1 through 50, defaults 20 |
 
-Output fields
+Output fields are `restaurants[]`, `applied_constraints`, `next_cursor`, `provider_id` and `catalog_mode`. Restaurant items include ID, name, city, cuisine, rating, current `is_open`, availability source, ETA, ETA location source and price band. `next_cursor` is currently null because pagination is not implemented.
 
-| Field | Type | Meaning |
-|---|---|---|
-| `restaurants` | array | Restaurant ID, name, cuisine, rating, open state, ETA, and concise match signals |
-| `applied_constraints` | object | Effective city, diet, allergens, budget, and ETA constraints |
-| `next_cursor` | string or null | Pagination cursor |
+Errors include `PROFILE_NOT_FOUND` and validation errors. The operation is read-only.
 
-### `get_menu`
+## `get_menu`
 
-Gets dishes from one restaurant.
+Input fields are required `restaurant_id` string of 1 to 12 characters, optional `query` up to 120 characters, optional `max_price` from 1 to 100000, optional `min_spice_level` and `max_spice_level` from 0 through 5, and optional `limit` from 1 through 100.
 
-Input fields `restaurant_id` string required. Optional fields are `query` string, `max_price` integer rupees, `min_spice_level` integer 1–5, `max_spice_level` integer 1–5, and `limit` integer 1–100.
+Output contains `restaurant` and `dishes[]`, plus provider metadata. Each dish includes ID, name, `veg_type`, `jain_friendly`, spice level, allergen list or null, price, prep minutes, rating, ETA, ETA source, profile eligibility and rejection reasons.
 
-Output includes restaurant ID and open state, plus dishes with ID, name, veg type, Jain flag, spice level, allergens, price, prep minutes, rating, computed ETA, and `eligible_for_profile` with safe rejection reasons where applicable.
+Errors include `NOT_FOUND`. Menu reading is read-only and can return a closed restaurant's catalog with `is_open=false`.
 
-### `add_to_cart`
+## `add_to_cart`
 
-Adds or increments a dish in the authenticated user's active cart.
+Input fields are required `dish_id` string, required `quantity` integer from 0 through 20, optional `max_total` integer from 1 through 100000, and optional `operation` enum `add` or `set` which defaults to `add`. Add requires quantity 1 through 20 and increments the existing quantity. Set means exact desired quantity and quantity 0 removes the dish. The profile budget is the ceiling. `max_total` can only tighten it.
 
-Input fields `dish_id` string required, `quantity` integer 1–20 required, and optional `max_total` integer rupees to set a request-specific cap.
+Output is the updated cart object. Errors include `NOT_FOUND`, `RESTAURANT_CLOSED`, `RESTRICTION_VIOLATION`, `BUDGET_EXCEEDED`, `CART_RESTAURANT_CONFLICT` and `CART_STALE`. This is a mutation. Repeating an `add` call adds the quantity again, so it is not idempotent. A `set` call is repeatable when the requested quantity is unchanged.
 
-The API checks ownership, restaurant opening, availability, diet, allergens, budget, and single-restaurant cart policy. It rejects an unsafe item without changing the cart and invalidates prior confirmations on success.
+## `view_cart`
 
-Output includes cart ID, revision, restaurant, items, subtotal, fees, total, ETA, and any safe validation notices.
+Input has no fields. Output is the current owned cart with `cart_id`, `revision`, restaurant, item lines, subtotal, fees, total, budget, ETA and `is_valid`. This is read-only and creates an empty active cart if the user has none.
 
-### `view_cart`
+## `preview_order`
 
-Returns the authenticated user's active cart. It accepts an empty input object.
+Input is `high_value_approved` boolean, default false. Output includes `confirmation_id`, `expires_at`, `cart_revision`, restaurant, items, delivery address, subtotal, fees, total, ETA, ETA source, `fulfillment_mode=SIMULATED`, `payment_mode=NOT_CHARGED` and `requires_high_value_confirmation`.
 
-Output contains cart ID, revision, restaurant, item IDs and names, quantities, unit prices, subtotal, fees, total, ETA, and validation state.
+Errors include `CART_EMPTY`, `RESTAURANT_CLOSED`, `RESTRICTION_VIOLATION`, `BUDGET_EXCEEDED`, `PRICE_CHANGED` and `HIGH_VALUE_APPROVAL_REQUIRED`. Preview creates a new user-bound, expiring confirmation and does not place an order.
 
-### `preview_order`
+## `place_order`
 
-Validates the current cart and creates a short-lived server-side confirmation record. It accepts an empty input object.
+Input is required `confirmation_id` string of 20 to 200 characters. Output is an owned order with ID, `PLACED` status, restaurant, total, ETA, address, items, initial timeline, provider and `fulfillment_mode=SIMULATED`.
 
-Output contains a random `confirmation_id`, expiry timestamp, cart revision, restaurant, items, delivery address summary, item subtotal, fees, total, and ETA. The ID is bound to the authenticated user, cart revision, total snapshot, and cart hash.
+Errors include `CONFIRMATION_INVALID`, `CONFIRMATION_USED`, `CONFIRMATION_EXPIRED`, `CONFIRMATION_STALE`, `RESTAURANT_CLOSED`, `PRICE_CHANGED`, `RESTRICTION_VIOLATION` and `ORDER_RETRY_REQUIRED`.
 
-### `place_order`
+Placement consumes the confirmation and creates the order in one transaction. A retry with the same confirmation and same owner returns the existing order. A different user cannot use it.
 
-Places an order after the user has agreed to the preview.
+## `track_order`
 
-Input field `confirmation_id` string required.
+Input is required `order_id` string. Output is the owned order and lifecycle timeline with simulated fulfillment label. It advances the local simulator before reading. Errors include `NOT_FOUND`.
 
-The domain operation verifies ownership, expiry, unused state, current cart revision, price, availability, restaurant opening, and all safety constraints in the placement transaction. It consumes the ID as part of order creation. Reuse and replay are rejected.
+## `cancel_order`
 
-Output contains public order ID, status, restaurant, total, ETA, and a tracking reference.
+Input is required `order_id` string. Output is the owned order in `CANCELLED` with timeline and simulated fulfillment label. Only `PLACED` and `ACCEPTED` can be cancelled. Errors include `NOT_FOUND` and `ORDER_NOT_CANCELLABLE`. A repeated cancellation after the first is rejected because `CANCELLED` is terminal.
 
-### `track_order`
+## Authentication and client verification
 
-Returns an order status for the authenticated owner.
-
-Input field `order_id` string required. Output contains order ID, restaurant, item summary, current status, status timeline, total, and ETA. A different user's order is indistinguishable from a missing order.
-
-### `cancel_order`
-
-Attempts to cancel an order that is still in an eligible state.
-
-Input field `order_id` string required. Output contains order ID, resulting status, and a user-safe reason if cancellation is no longer available.
-
-## Error codes
-
-| Code | Meaning |
-|---|---|
-| `UNAUTHENTICATED` | Missing, invalid, or expired bearer token |
-| `NOT_FOUND` | Restaurant, dish, or owned order does not exist |
-| `RESTRICTION_VIOLATION` | Diet or allergen rule failed |
-| `BUDGET_EXCEEDED` | Current cart total exceeds the effective budget |
-| `RESTAURANT_CLOSED` | Restaurant cannot accept orders |
-| `ITEM_UNAVAILABLE` | Dish cannot currently be ordered |
-| `CART_RESTAURANT_CONFLICT` | Cart already belongs to another restaurant |
-| `CONFIRMATION_EXPIRED` | Confirmation ID expired |
-| `CONFIRMATION_STALE` | Cart, prices, or availability changed after preview |
-| `CONFIRMATION_USED` | Confirmation ID has already been consumed |
-| `ORDER_NOT_CANCELLABLE` | Order is beyond the cancellation window |
-| `VALIDATION_ERROR` | Input schema validation failed |
-
-## Compatibility and acceptance checks
-
-- Confirm all eight tools appear with typed schemas in MCP Inspector.
-- Verify `POST /api/eval/token` returns a bearer token that can call the tools.
-- Verify users cannot read or mutate one another's carts, confirmations, or orders.
-- Verify preview IDs expire, cannot be replayed, and become stale after cart changes.
-- Verify an order cannot be placed without a confirmation ID created for that user and cart.
+Create a test token with `POST /api/eval/token` and the exact profile body in `README.md`. Use `python scripts/mcp_smoke.py` with `MCP_SERVER_URL=https://<deployment>/mcp` to verify the real remote transport and all eight tools. `scripts/mcp_smoke.py` creates and cancels a simulated order.

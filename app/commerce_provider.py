@@ -57,11 +57,12 @@ class TwiggyLocalProvider:
             raise commerce.CommerceError("ITEM_UNAVAILABLE", "That dish is not on this restaurant's menu.")
         profile = commerce.profile_for(db, user_id)
         eligible, reasons = (commerce.dish_eligibility(profile, dish) if dish else (True, []))
-        available = bool(restaurant.is_open and (dish is None or eligible))
+        available = bool(commerce.restaurant_is_open(restaurant) and (dish is None or eligible))
         return {
             "provider_id": self.provider_id,
             "restaurant_id": restaurant.id,
-            "restaurant_open": restaurant.is_open,
+            "restaurant_open": commerce.restaurant_is_open(restaurant),
+            "availability_source": "SEEDED_DATASET_AND_OPEN_HOURS",
             "dish_id": dish.id if dish else None,
             "dish_available": available,
             "restriction_reasons": reasons,
@@ -83,8 +84,8 @@ class TwiggyLocalProvider:
             "estimate_mode": "DISTANCE_BASED_SIMULATION",
         }
 
-    def add_to_cart(self, db: Session, user_id: str, dish_id: str, quantity: int, *, max_total: int | None = None) -> dict[str, Any]:
-        return commerce.add_to_cart(db, user_id, dish_id, quantity, max_total=max_total)
+    def add_to_cart(self, db: Session, user_id: str, dish_id: str, quantity: int, *, max_total: int | None = None, operation: str = "add") -> dict[str, Any]:
+        return commerce.add_to_cart(db, user_id, dish_id, quantity, max_total=max_total, operation=operation)
 
     def remove_from_cart(self, db: Session, user_id: str, dish_id: str) -> dict[str, Any]:
         return commerce.remove_from_cart(db, user_id, dish_id)
@@ -98,8 +99,8 @@ class TwiggyLocalProvider:
     def view_cart(self, db: Session, user_id: str) -> dict[str, Any]:
         return commerce.serialize_cart(db, user_id)
 
-    def preview_order(self, db: Session, user_id: str) -> dict[str, Any]:
-        return commerce.preview_order(db, user_id)
+    def preview_order(self, db: Session, user_id: str, *, high_value_approved: bool = False) -> dict[str, Any]:
+        return commerce.preview_order(db, user_id, high_value_approved=high_value_approved)
 
     def create_order(self, db: Session, user_id: str, confirmation_id: str) -> dict[str, Any]:
         result = commerce.place_order(db, user_id, confirmation_id)
@@ -115,7 +116,7 @@ class TwiggyLocalProvider:
 
     @classmethod
     def _mark_simulated(cls, order: dict[str, Any]) -> dict[str, Any]:
-        return {**order, "provider_id": cls.provider_id, "fulfillment_mode": cls.fulfillment_mode}
+        return {**order, "provider_id": cls.provider_id, "fulfillment_mode": cls.fulfillment_mode, "payment_mode": "NOT_CHARGED"}
 
 
 class _UnconfiguredPartnerProvider:
@@ -143,7 +144,7 @@ class _UnconfiguredPartnerProvider:
     def get_delivery_estimate(self, db: Session, user_id: str, restaurant_id: str, dish_id: str | None = None) -> dict[str, Any]:
         self._unavailable()
 
-    def add_to_cart(self, db: Session, user_id: str, dish_id: str, quantity: int, *, max_total: int | None = None) -> dict[str, Any]:
+    def add_to_cart(self, db: Session, user_id: str, dish_id: str, quantity: int, *, max_total: int | None = None, operation: str = "add") -> dict[str, Any]:
         self._unavailable()
 
     def remove_from_cart(self, db: Session, user_id: str, dish_id: str) -> dict[str, Any]:
@@ -158,7 +159,7 @@ class _UnconfiguredPartnerProvider:
     def view_cart(self, db: Session, user_id: str) -> dict[str, Any]:
         self._unavailable()
 
-    def preview_order(self, db: Session, user_id: str) -> dict[str, Any]:
+    def preview_order(self, db: Session, user_id: str, *, high_value_approved: bool = False) -> dict[str, Any]:
         self._unavailable()
 
     def create_order(self, db: Session, user_id: str, confirmation_id: str) -> dict[str, Any]:

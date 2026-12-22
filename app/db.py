@@ -118,6 +118,7 @@ class Cart(Base):
     budget_limit_rupees: Mapped[int] = mapped_column(Integer, default=500)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
     items: Mapped[list["CartItem"]] = relationship(back_populates="cart", cascade="all, delete-orphan")
+    __mapper_args__ = {"version_id_col": revision, "version_id_generator": False}
 
 
 class CartItem(Base):
@@ -149,6 +150,7 @@ class OrderConfirmation(Base):
 
 class Order(Base):
     __tablename__ = "orders"
+    __table_args__ = (UniqueConstraint("confirmation_id_hash", name="uq_orders_confirmation_id_hash"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     public_id: Mapped[str] = mapped_column(String(32), unique=True, index=True)
@@ -158,6 +160,7 @@ class Order(Base):
     total_rupees: Mapped[int] = mapped_column(Integer)
     eta_minutes: Mapped[int] = mapped_column(Integer)
     delivery_address: Mapped[str] = mapped_column(String(400), default="")
+    confirmation_id_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
     restaurant: Mapped[Restaurant] = relationship()

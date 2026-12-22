@@ -7,6 +7,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from .db import Dish, Restaurant, SessionLocal, create_schema, engine
+from .migrations import apply_additive_migrations
 
 
 DEFAULT_DATA_DIR = Path(__file__).resolve().parents[1] / "data" / "source" / "twiggy_genie_v1"
@@ -82,6 +83,7 @@ def initialize_catalog(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, int]:
     with SessionLocal() as db:
         _lock_startup(db)
         create_schema(bind=db.connection())
+        apply_additive_migrations(db.connection())
         counts = {
             "restaurants": db.scalar(select(func.count()).select_from(Restaurant)) or 0,
             "dishes": db.scalar(select(func.count()).select_from(Dish)) or 0,
@@ -98,6 +100,7 @@ def seed_catalog(data_dir: Path = DEFAULT_DATA_DIR) -> dict[str, int]:
     with SessionLocal() as db:
         _lock_startup(db)
         create_schema(bind=db.connection())
+        apply_additive_migrations(db.connection())
         counts = _upsert_catalog(db, restaurants, dishes)
         db.commit()
         return counts

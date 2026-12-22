@@ -60,8 +60,8 @@ def test_eval_auth_catalog_and_order_confirmation(client, user_factory):
     assert order.status_code == 200
     assert order.json()["status"] == "PLACED"
     replay = client.post("/api/orders", headers=headers, json={"confirmation_id": preview.json()["confirmation_id"]})
-    assert replay.status_code == 400
-    assert replay.json()["error"]["code"] == "CONFIRMATION_USED"
+    assert replay.status_code == 200
+    assert replay.json()["order_id"] == order.json()["order_id"]
 
 
 def test_allergen_diet_and_user_isolation(client, user_factory):

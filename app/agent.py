@@ -98,14 +98,41 @@ def _parse_eta(text: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
+def _requested_allergen_constraints(text: str) -> tuple[set[str], set[str]]:
+    terms = {
+        "peanut": r"\b(?:peanuts?|groundnuts?)\b",
+        "tree_nut": r"\b(?:tree\s*nuts?|nuts?|almonds?|cashews?|walnuts?)\b",
+        "dairy": r"\b(?:dairy|milk|butter|cream|cheese)\b",
+        "shellfish": r"\b(?:shellfish|prawns?|shrimp|crabs?|lobster|mollusks?)\b",
+        "egg": r"\beggs?\b",
+        "soy": r"\b(?:soy|soya)\b",
+        "gluten": r"\b(?:gluten|wheat|barley|rye)\b",
+        "sesame": r"\bsesame\b",
+        "fish": r"\bfish\b",
+    }
+    exclusions: set[str] = set()
+    strict: set[str] = set()
+    clauses = re.split(r"\bbut\b|[.;!?]", text, flags=re.I)
+    safety_restriction = re.compile(r"\b(?:allerg(?:y|ic)(?:\s+to)?|no|without|avoid(?:ing)?|exclude|excluding|free\s+of|cannot\s+eat|can't\s+have)\b", re.I)
+    preference = re.compile(r"\b(?:don't\s+like|do\s+not\s+like|dislike|not\s+keen\s+on|prefer\s+no)\b", re.I)
+    for clause in clauses:
+        is_strict = bool(safety_restriction.search(clause))
+        if not is_strict and not preference.search(clause):
+            continue
+        for allergen, pattern in terms.items():
+            if re.search(pattern, clause, re.I):
+                exclusions.add(allergen)
+                if is_strict:
+                    strict.add(allergen)
+    return exclusions, strict
+
+
 def _requested_allergens(text: str) -> set[str]:
-    allergens = set()
-    for item in ["peanut", "tree_nut", "dairy", "shellfish", "egg", "soy", "gluten", "sesame", "fish"]:
-        display = item.replace("_", " ")
-        if re.search(rf"\b{re.escape(display)}s?\b", text, re.I):
-            if re.search(rf"\b(no|without|allergic to|allergy to)\b.{0,24}\b{re.escape(display)}s?\b", text, re.I) or "allergic" in text or "allergy" in text or "without" in text or re.search(rf"\bno\s+{re.escape(display)}s?\b", text, re.I):
-                allergens.add(item)
-    return allergens
+    return _requested_allergen_constraints(text)[0]
+
+
+def _requested_allergy_risks(text: str) -> set[str]:
+    return _requested_allergen_constraints(text)[1]
 
 
 def _effective_diet(text: str, profile_diet: str) -> str:
@@ -244,6 +271,12 @@ def _call(log: list[dict[str, Any]], name: str, detail: str) -> None:
 def _invoke_tool(user_id: str, tool, *args, **kwargs):
     context_token = mcp_user_id.set(user_id)
     try:
+        from .mcp_client import call_tool, mcp_bearer_token
+        bearer = mcp_bearer_token.get()
+        if bearer:
+            import inspect
+            bound = inspect.signature(tool).bind_partial(*args, **kwargs)
+            return call_tool(tool.__name__, dict(bound.arguments))
         return tool(*args, **kwargs)
     except ToolError as error:
         code, separator, message = str(error).partition(": ")
@@ -255,36 +288,44 @@ def _invoke_tool(user_id: str, tool, *args, **kwargs):
 
 
 def _set_single_cart_quantity(db: Session, user_id: str, quantity: int) -> tuple[str, dict[str, Any], str | None]:
-    cart = commerce.serialize_cart(db, user_id)
+    cart = _invoke_tool(user_id, mcp_view_cart)
     items = cart.get("items", [])
     if not items:
         return "empty", cart, None
     if len(items) != 1:
         return "multiple", cart, None
     dish_id = items[0]["dish_id"]
-    updated = commerce.set_cart_quantity(db, user_id, dish_id, quantity)
+    updated = _invoke_tool(user_id, mcp_add_to_cart, dish_id, quantity, operation="set")
     return "updated", updated, dish_id
 
 
-def _candidate_is_allowed(profile: UserProfile, dish: Dish, diet: str, allergen_set: set[str]) -> bool:
+def _clear_cart_with_mcp(user_id: str) -> dict[str, Any]:
+    cart = _invoke_tool(user_id, mcp_view_cart)
+    for item in cart.get("items", []):
+        _invoke_tool(user_id, mcp_add_to_cart, item["dish_id"], 0, operation="set")
+    return _invoke_tool(user_id, mcp_view_cart)
+
+
+def _candidate_is_allowed(profile: UserProfile, dish: Dish, diet: str, allergen_set: set[str], unknown_blocking: set[str] | None = None) -> bool:
     if diet == "veg" and dish.veg_type != "veg":
         return False
     if diet == "eggetarian" and dish.veg_type == "nonveg":
         return False
-    if diet == "jain" and not dish.jain_friendly:
+    if diet == "jain" and (dish.veg_type != "veg" or not dish.jain_friendly):
         return False
     known = {commerce.normalize_allergen(a) for a in (dish.allergens or [])}
     if allergen_set.intersection(known):
         return False
-    if allergen_set and dish.allergens is None:
+    profile_allergies = {commerce.normalize_allergen(value) for value in (profile.allergens or [])}
+    if (profile_allergies | (unknown_blocking or set())) and dish.allergens is None:
         return False
     return True
 
 
-def _first_order_preview(db: Session, user_id: str, conversation: Conversation, dish: Dish, quantity: int, max_total: int, tool_log: list[dict[str, Any]]) -> dict[str, Any]:
+def _first_order_preview(db: Session, user_id: str, conversation: Conversation, dish: Dish, quantity: int, max_total: int, tool_log: list[dict[str, Any]], *, high_value_approved: bool = False) -> dict[str, Any]:
     _call(tool_log, "add_to_cart", f"Added {quantity} × {dish.name}")
     cart = _invoke_tool(user_id, mcp_add_to_cart, dish.id, quantity, max_total=max_total)
-    preview = _invoke_tool(user_id, mcp_preview_order)
+    preview = _invoke_tool(user_id, mcp_preview_order, high_value_approved=high_value_approved)
     _call(tool_log, "preview_order", f"Preview ready for ₹{preview['total_rupees']}")
     conversation.state = {"pending_order_confirmation": preview["confirmation_id"], "last_dish_id": dish.id, "last_dish_name": dish.name, "session_cart_id": cart["cart_id"]}
     db.commit()
@@ -332,9 +373,9 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
         max_spice = option.get("max_spice")
         valid = bool(
             dish and restaurant and dish.restaurant_id == restaurant.id
-            and restaurant.city.lower() == profile.city.lower() and restaurant.is_open
+            and restaurant.city.lower() == profile.city.lower() and commerce.restaurant_is_open(restaurant)
             and commerce.dish_eligibility(profile, dish)[0]
-            and _candidate_is_allowed(profile, dish, diet, allergens)
+            and _candidate_is_allowed(profile, dish, diet, allergens, set(option.get("unknown_allergens") or []))
             and (max_eta is None or commerce.eta_minutes(profile, restaurant, dish.prep_minutes) <= max_eta)
             and (min_spice is None or dish.spice_level >= min_spice)
             and (max_spice is None or dish.spice_level <= max_spice)
@@ -352,7 +393,7 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
             conversation.state = state
             db.commit()
             return {"session_id": conversation.id, "text": f"This option totals ₹{total}. Confirm that I should prepare its full preview. I will still wait for a separate confirmation before placing an order.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False, "high_value_confirmation_required": True}
-        commerce.clear_cart(db, user_id)
+        _clear_cart_with_mcp(user_id)
         preview = _first_order_preview(db, user_id, conversation, dish, quantity, max_total, log)
         recommendation = _recommendation_payload(dish, restaurant, commerce.eta_minutes(profile, restaurant, dish.prep_minutes))
         return {"session_id": conversation.id, "text": f"I switched to {dish.name} at {restaurant.name}. Review the new cart preview at ₹{preview['total_rupees']} and confirm if you want to place it.", "tool_calls": log, "recommendation": recommendation, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
@@ -396,7 +437,7 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
     if consent in YES_WORDS and state.get("pending_high_value_cart"):
         state.pop("pending_high_value_cart", None)
         try:
-            preview = _invoke_tool(user_id, mcp_preview_order)
+            preview = _invoke_tool(user_id, mcp_preview_order, high_value_approved=True)
         except commerce.CommerceError as error:
             conversation.state = state
             db.commit()
@@ -415,8 +456,8 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
             db.commit()
             raise commerce.CommerceError("ITEM_UNAVAILABLE", "That item is no longer available. Search again.")
         if pending.get("replace_cart"):
-            commerce.clear_cart(db, user_id)
-        preview = _first_order_preview(db, user_id, conversation, dish, pending["quantity"], pending["total_rupees"], log)
+            _clear_cart_with_mcp(user_id)
+        preview = _first_order_preview(db, user_id, conversation, dish, pending["quantity"], pending["total_rupees"], log, high_value_approved=True)
         return {"session_id": conversation.id, "text": f"Thanks. The high-value amount is approved for review. Please check the full cart preview at ₹{preview['total_rupees']} and reply yes to place it.", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "preview": preview, "order": None, "clarification_required": False}
 
     if consent in YES_WORDS and state.get("pending_order_confirmation"):
@@ -515,6 +556,7 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
     max_eta = _parse_eta(lower)
     diet = _effective_diet(lower, profile.diet)
     allergens = {commerce.normalize_allergen(a) for a in (profile.allergens or [])} | _requested_allergens(lower)
+    unknown_allergens = {commerce.normalize_allergen(a) for a in (profile.allergens or [])} | _requested_allergy_risks(lower)
     max_spice = 2 if "less spicy" in lower or "mild" in lower else None
     min_spice = 4 if "spicy" in lower and max_spice is None else None
     meal = _meal_intent(lower)
@@ -526,7 +568,8 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
     _call(log, "search_restaurants", f"Searched {restaurants_result['applied_constraints']['city']} restaurants")
 
     restaurant_ids = {row["id"] for row in restaurants_result["restaurants"]}
-    restaurant_rows = db.scalars(select(Restaurant).where(Restaurant.id.in_(restaurant_ids), Restaurant.city.ilike(profile.city), Restaurant.is_open.is_(True))).all()
+    restaurant_rows = db.scalars(select(Restaurant).where(Restaurant.id.in_(restaurant_ids), Restaurant.city.ilike(profile.city))).all()
+    restaurant_rows = [restaurant for restaurant in restaurant_rows if commerce.restaurant_is_open(restaurant)]
     requested_restaurant = next((r for r in restaurant_rows if r.name.lower() in lower), None)
     if requested_restaurant:
         restaurant_rows = [requested_restaurant]
@@ -541,7 +584,7 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
         _call(log, "get_menu", f"Checked {restaurant.name}'s menu")
         for row in menu["dishes"]:
             dish = db.get(Dish, row["id"])
-            if dish is None or not _candidate_is_allowed(profile, dish, diet, allergens):
+            if dish is None or not _candidate_is_allowed(profile, dish, diet, allergens, unknown_allergens):
                 continue
             if min_spice and dish.spice_level < min_spice:
                 continue
@@ -554,7 +597,8 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
             if max_eta is not None and eta > max_eta:
                 continue
             total = dish.price_rupees * quantity
-            if has_budget and total > budget:
+            effective_budget = min(profile.budget_rupees, budget) if has_budget else profile.budget_rupees
+            if total > effective_budget:
                 continue
             name_words = set(re.findall(r"[a-z]+", dish.name.lower()))
             restaurant_words = set(re.findall(r"[a-z]+", restaurant.name.lower()))
@@ -624,13 +668,13 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
 
     current_cart = _invoke_tool(user_id, mcp_view_cart)
     if is_swap and current_cart["items"]:
-        commerce.clear_cart(db, user_id)
+        _clear_cart_with_mcp(user_id)
         current_cart = _invoke_tool(user_id, mcp_view_cart)
     if current_cart["items"] and current_cart["restaurant"] and current_cart["restaurant"]["id"] != restaurant.id:
         return {"session_id": conversation.id, "text": f"Your cart has items from {current_cart['restaurant']['name']}. Should I clear it before adding {dish.name} from {restaurant.name}?", "tool_calls": log, "cart": current_cart, "order": None, "clarification_required": True}
     try:
-        cart_limit = budget if has_budget else max(profile.budget_rupees, total)
-        preview = _first_order_preview(db, user_id, conversation, dish, quantity, cart_limit, log)
+        cart_limit = min(profile.budget_rupees, budget) if has_budget else profile.budget_rupees
+        preview = _first_order_preview(db, user_id, conversation, dish, quantity, cart_limit, log, high_value_approved=confirmed_high_value_request)
     except commerce.CommerceError as error:
         return {"session_id": conversation.id, "text": f"I found {dish.name}, but couldn't add it. {error.message}", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": False}
     response = f"I found {dish.name} at {restaurant.name}. It is {dish.veg_type}, spice level {dish.spice_level}/5, ₹{dish.price_rupees} each, with an estimated delivery time of {eta} minutes. Review the cart preview at ₹{preview['total_rupees']} and reply yes to place the order."
@@ -641,7 +685,7 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
         response += f" This is above your usual ₹{budget} budget, so review the total carefully."
     recommendation = _recommendation_payload(dish, restaurant, eta)
     alternatives = [_recommendation_payload(alt_dish, alt_restaurant, alt_eta) for alt_dish, alt_restaurant, alt_eta in alternative_rows]
-    max_total = budget if has_budget else max(profile.budget_rupees, total)
+    max_total = min(profile.budget_rupees, budget) if has_budget else profile.budget_rupees
     state["pending_alternative_choices"] = [
         {
             "dish_id": alt_dish.id,
@@ -650,6 +694,7 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
             "max_total": max_total,
             "diet": diet,
             "allergens": sorted(allergens),
+            "unknown_allergens": sorted(unknown_allergens),
             "max_eta": max_eta,
             "min_spice": min_spice,
             "max_spice": max_spice,

@@ -73,7 +73,7 @@ def add_group_item(db: Session, user_id: str, share_code: str, dish_id: str, qua
     dish = db.scalar(select(Dish).options(joinedload(Dish.restaurant)).where(Dish.id == dish_id))
     if dish is None:
         raise commerce.CommerceError("NOT_FOUND", "That dish could not be found.", 404)
-    if not dish.restaurant.is_open:
+    if not commerce.restaurant_is_open(dish.restaurant):
         raise commerce.CommerceError("RESTAURANT_CLOSED", "This restaurant is closed and cannot accept group items.")
     eligible, _ = commerce.dish_eligibility(profile, dish)
     if not eligible:

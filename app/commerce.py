@@ -5,10 +5,13 @@ import json
 import math
 import os
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.orm import Session, joinedload
 
 from .db import Cart, CartItem, Dish, Order, OrderConfirmation, OrderItem, OrderStatusEvent, Restaurant, User, UserProfile, utc_naive, utcnow
@@ -34,8 +37,17 @@ CITY_CENTERS = {
 
 
 def normalize_allergen(value: str) -> str:
-    value = value.strip().lower().replace(" ", "_").replace("-", "_")
-    aliases = {"peanuts": "peanut", "tree_nuts": "tree_nut", "nuts": "tree_nut", "milk": "dairy", "prawns": "shellfish", "prawn": "shellfish"}
+    value = "_".join(value.strip().lower().replace("-", " ").split())
+    aliases = {
+        "peanuts": "peanut", "groundnut": "peanut", "groundnuts": "peanut",
+        "tree_nuts": "tree_nut", "nuts": "tree_nut", "almond": "tree_nut", "almonds": "tree_nut",
+        "cashew": "tree_nut", "cashews": "tree_nut", "walnut": "tree_nut", "walnuts": "tree_nut",
+        "milk": "dairy", "butter": "dairy", "cream": "dairy", "cheese": "dairy",
+        "prawns": "shellfish", "prawn": "shellfish", "shrimp": "shellfish", "crab": "shellfish",
+        "crabs": "shellfish", "lobster": "shellfish", "molluscs": "shellfish", "mollusk": "shellfish",
+        "mollusks": "shellfish", "soya": "soy", "soya_bean": "soy", "soya_beans": "soy",
+        "wheat": "gluten", "barley": "gluten", "rye": "gluten",
+    }
     return aliases.get(value, value)
 
 
@@ -50,6 +62,32 @@ def _coords(profile: UserProfile) -> tuple[float, float]:
     if profile.latitude is not None and profile.longitude is not None:
         return profile.latitude, profile.longitude
     return CITY_CENTERS.get(profile.city, (0.0, 0.0))
+
+
+def location_source(profile: UserProfile) -> str:
+    return "USER_COORDINATES" if profile.latitude is not None and profile.longitude is not None else "CITY_CENTER_FALLBACK"
+
+
+def restaurant_is_open(restaurant: Restaurant, now: datetime | None = None) -> bool:
+    """Check the dataset switch and local opening interval, including overnight intervals."""
+    if not restaurant.is_open:
+        return False
+    hours = (restaurant.open_hours or "").strip()
+    if not hours:
+        return True
+    try:
+        opening_text, closing_text = hours.split("-", 1)
+        opening = datetime.strptime(opening_text.strip(), "%H:%M").time()
+        closing = datetime.strptime(closing_text.strip(), "%H:%M").time()
+    except (ValueError, TypeError):
+        return False
+    current = now or datetime.now(ZoneInfo("Asia/Kolkata"))
+    if current.tzinfo is not None:
+        current = current.astimezone(ZoneInfo("Asia/Kolkata"))
+    current_time = current.time()
+    if opening <= closing:
+        return opening <= current_time < closing
+    return current_time >= opening or current_time < closing
 
 
 def _distance_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -75,7 +113,7 @@ def dish_eligibility(profile: UserProfile, dish: Dish) -> tuple[bool, list[str]]
         reasons.append("diet")
     elif diet == "eggetarian" and dish.veg_type == "nonveg":
         reasons.append("diet")
-    elif diet == "jain" and not dish.jain_friendly:
+    elif diet == "jain" and (dish.veg_type != "veg" or not dish.jain_friendly):
         reasons.append("diet")
     requested = {normalize_allergen(a) for a in (profile.allergens or [])}
     found = {normalize_allergen(a) for a in (dish.allergens or [])}
@@ -86,15 +124,17 @@ def dish_eligibility(profile: UserProfile, dish: Dish) -> tuple[bool, list[str]]
     return not reasons, reasons
 
 
-def _restaurant_item(restaurant: Restaurant, profile: UserProfile) -> dict[str, Any]:
+def _restaurant_item(restaurant: Restaurant, profile: UserProfile, prep_minutes: int = 0) -> dict[str, Any]:
     return {
         "id": restaurant.id,
         "name": restaurant.name,
         "city": restaurant.city,
         "cuisine": restaurant.cuisine,
         "rating": restaurant.rating,
-        "is_open": restaurant.is_open,
-        "eta_minutes": eta_minutes(profile, restaurant),
+        "is_open": restaurant_is_open(restaurant),
+        "availability_source": "SEEDED_DATASET_AND_OPEN_HOURS",
+        "eta_minutes": eta_minutes(profile, restaurant, prep_minutes),
+        "eta_location_source": location_source(profile),
         "price_band": restaurant.price_band,
     }
 
@@ -119,22 +159,35 @@ def search_restaurants(
         query = query.where(Restaurant.cuisine.ilike(f"%{cuisine}%"))
     if min_rating is not None:
         query = query.where(Restaurant.rating >= min_rating)
-    if open_now:
-        query = query.where(Restaurant.is_open.is_(True))
-    rows = db.scalars(query.order_by(Restaurant.rating.desc()).limit(max(100, min(limit * 5, 250)))).all()
+    rows = db.scalars(query.order_by(Restaurant.rating.desc()).limit(300)).all()
+    effective_budget = min(profile.budget_rupees, max_total) if max_total is not None else profile.budget_rupees
+    restaurant_ids = [row.id for row in rows]
+    affordable_dishes = db.scalars(
+        select(Dish).where(Dish.restaurant_id.in_(restaurant_ids), Dish.price_rupees <= effective_budget)
+    ).all() if restaurant_ids else []
+    eligible_dishes_by_restaurant: dict[str, list[Dish]] = {}
+    for dish in affordable_dishes:
+        if dish_eligibility(profile, dish)[0]:
+            eligible_dishes_by_restaurant.setdefault(dish.restaurant_id, []).append(dish)
     results = []
     for restaurant in rows:
-        eta = eta_minutes(profile, restaurant)
+        if open_now and not restaurant_is_open(restaurant):
+            continue
+        eligible_dishes = eligible_dishes_by_restaurant.get(restaurant.id, [])
+        if not eligible_dishes:
+            continue
+        prep_minutes = min(dish.prep_minutes for dish in eligible_dishes)
+        eta = eta_minutes(profile, restaurant, prep_minutes)
         if max_eta_minutes is not None and eta > max_eta_minutes:
             continue
-        results.append(_restaurant_item(restaurant, profile))
+        results.append(_restaurant_item(restaurant, profile, prep_minutes))
     return {
         "restaurants": results[: max(1, min(limit, 50))],
         "applied_constraints": {
             "city": effective_city,
             "diet": profile.diet,
             "allergens": profile.allergens or [],
-            "budget_rupees": max_total if max_total is not None else profile.budget_rupees,
+            "budget_rupees": effective_budget,
             "max_eta_minutes": max_eta_minutes,
         },
         "next_cursor": None,
@@ -181,6 +234,7 @@ def get_menu(
                 "prep_minutes": dish.prep_minutes,
                 "rating": dish.rating,
                 "eta_minutes": eta_minutes(profile, restaurant, dish.prep_minutes),
+                "eta_location_source": location_source(profile),
                 "eligible_for_profile": dish_eligibility(profile, dish)[0],
                 "rejection_reasons": dish_eligibility(profile, dish)[1],
             }
@@ -204,6 +258,14 @@ def get_active_cart(db: Session, user_id: str) -> Cart:
 
 def _cart_total(cart: Cart) -> int:
     return sum(item.quantity * item.unit_price_rupees for item in cart.items)
+
+
+def _commit_cart_mutation(db: Session) -> None:
+    try:
+        db.commit()
+    except StaleDataError as error:
+        db.rollback()
+        raise CommerceError("CART_STALE", "Another request changed your cart. Refresh it before trying again.", 409) from error
 
 
 def serialize_cart(db: Session, user_id: str) -> dict[str, Any]:
@@ -240,25 +302,38 @@ def serialize_cart(db: Session, user_id: str) -> dict[str, Any]:
         "total_rupees": total,
         "budget_limit_rupees": cart.budget_limit_rupees,
         "eta_minutes": eta,
+        "eta_location_source": location_source(profile),
         "is_valid": bool(items) and all(i["eligible"] for i in items) and total <= cart.budget_limit_rupees,
     }
 
 
-def add_to_cart(db: Session, user_id: str, dish_id: str, quantity: int, max_total: int | None = None) -> dict[str, Any]:
-    if quantity < 1 or quantity > 20:
-        raise CommerceError("VALIDATION_ERROR", "Quantity must be between 1 and 20.")
+def add_to_cart(db: Session, user_id: str, dish_id: str, quantity: int, max_total: int | None = None, operation: str = "add") -> dict[str, Any]:
+    if operation not in {"add", "set"}:
+        raise CommerceError("VALIDATION_ERROR", "Cart operation must be add or set.")
+    if quantity < (0 if operation == "set" else 1) or quantity > 20:
+        raise CommerceError("VALIDATION_ERROR", "Quantity must be between 1 and 20 for add, or 0 and 20 for set.")
     profile = profile_for(db, user_id)
+    cart = get_active_cart(db, user_id)
+    existing = next((item for item in cart.items if item.dish_id == dish_id), None)
+    if operation == "set" and quantity == 0:
+        if existing is None:
+            raise CommerceError("NOT_FOUND", "That item is not in your cart.", 404)
+        cart.items.remove(existing)
+        if not cart.items:
+            cart.restaurant_id = None
+        cart.revision += 1
+        _commit_cart_mutation(db)
+        return serialize_cart(db, user_id)
     dish = db.scalar(select(Dish).options(joinedload(Dish.restaurant)).where(Dish.id == dish_id))
     if dish is None:
         raise CommerceError("NOT_FOUND", "That dish could not be found.", 404)
     restaurant = dish.restaurant
-    if not restaurant.is_open:
+    if not restaurant_is_open(restaurant):
         raise CommerceError("RESTAURANT_CLOSED", "This restaurant is closed and cannot accept orders.")
     eligible, reasons = dish_eligibility(profile, dish)
     if not eligible:
         code = "RESTRICTION_VIOLATION" if "allergen" in reasons or "diet" in reasons else "ITEM_UNAVAILABLE"
         raise CommerceError(code, "This dish does not meet the dietary or allergen restrictions on your profile.")
-    cart = get_active_cart(db, user_id)
     if cart.restaurant_id and cart.restaurant_id != restaurant.id and cart.items:
         raise CommerceError("CART_RESTAURANT_CONFLICT", "Your cart already contains items from another restaurant.")
     if not cart.restaurant_id or not cart.items:
@@ -266,11 +341,16 @@ def add_to_cart(db: Session, user_id: str, dish_id: str, quantity: int, max_tota
     if max_total is not None:
         if max_total < 1:
             raise CommerceError("VALIDATION_ERROR", "The cart limit must be positive.")
-        cart.budget_limit_rupees = max_total
+        cart.budget_limit_rupees = min(profile.budget_rupees, max_total)
     else:
         cart.budget_limit_rupees = profile.budget_rupees
     existing = next((item for item in cart.items if item.dish_id == dish.id), None)
-    if existing:
+    if existing and operation == "set":
+        previous_quantity = existing.quantity
+        existing.quantity = quantity
+        if previous_quantity == quantity:
+            return serialize_cart(db, user_id)
+    elif existing:
         existing.quantity += quantity
     else:
         cart.items.append(CartItem(dish_id=dish.id, quantity=quantity, unit_price_rupees=dish.price_rupees))
@@ -279,7 +359,7 @@ def add_to_cart(db: Session, user_id: str, dish_id: str, quantity: int, max_tota
         db.rollback()
         raise CommerceError("BUDGET_EXCEEDED", f"The cart total would be ₹{new_total}, above the active ₹{cart.budget_limit_rupees} limit.")
     cart.revision += 1
-    db.commit()
+    _commit_cart_mutation(db)
     return serialize_cart(db, user_id)
 
 
@@ -292,7 +372,7 @@ def remove_from_cart(db: Session, user_id: str, dish_id: str) -> dict[str, Any]:
     if not cart.items:
         cart.restaurant_id = None
     cart.revision += 1
-    db.commit()
+    _commit_cart_mutation(db)
     return serialize_cart(db, user_id)
 
 
@@ -310,7 +390,7 @@ def set_cart_quantity(db: Session, user_id: str, dish_id: str, quantity: int) ->
     else:
         profile = profile_for(db, user_id)
         eligible, _ = dish_eligibility(profile, item.dish)
-        if not eligible or not item.dish.restaurant.is_open:
+        if not eligible or not restaurant_is_open(item.dish.restaurant):
             raise CommerceError("RESTRICTION_VIOLATION", "The item no longer meets your profile restrictions or availability.")
         previous = item.quantity
         item.quantity = quantity
@@ -318,7 +398,7 @@ def set_cart_quantity(db: Session, user_id: str, dish_id: str, quantity: int) ->
             item.quantity = previous
             raise CommerceError("BUDGET_EXCEEDED", "That quantity would exceed the active cart limit.")
     cart.revision += 1
-    db.commit()
+    _commit_cart_mutation(db)
     return serialize_cart(db, user_id)
 
 
@@ -327,26 +407,41 @@ def clear_cart(db: Session, user_id: str) -> dict[str, Any]:
     cart.items.clear()
     cart.restaurant_id = None
     cart.revision += 1
-    db.commit()
+    _commit_cart_mutation(db)
     return serialize_cart(db, user_id)
 
 
-def _canonical_cart(cart: Cart) -> str:
+def _canonical_cart(cart: Cart, profile: UserProfile) -> str:
     rows = sorted((item.dish_id, item.quantity, item.unit_price_rupees) for item in cart.items)
-    return json.dumps({"cart": cart.id, "revision": cart.revision, "restaurant": cart.restaurant_id, "items": rows}, separators=(",", ":"))
+    restaurant = cart.items[0].dish.restaurant if cart.items else None
+    current_catalog = sorted((item.dish_id, item.dish.price_rupees, item.dish.prep_minutes, item.dish.veg_type, item.dish.jain_friendly, item.dish.allergens) for item in cart.items)
+    return json.dumps({
+        "cart": cart.id,
+        "revision": cart.revision,
+        "restaurant": cart.restaurant_id,
+        "items": rows,
+        "current_catalog": current_catalog,
+        "restaurant_snapshot": ({"open": restaurant_is_open(restaurant), "hours": restaurant.open_hours, "latitude": restaurant.latitude, "longitude": restaurant.longitude} if restaurant else None),
+        "profile_snapshot": {
+            "city": profile.city, "diet": profile.diet,
+            "allergens": sorted(normalize_allergen(a) for a in (profile.allergens or [])),
+            "budget": profile.budget_rupees, "address": profile.address,
+            "latitude": profile.latitude, "longitude": profile.longitude,
+        },
+    }, separators=(",", ":"))
 
 
-def _cart_hash(cart: Cart) -> str:
-    return hashlib.sha256(_canonical_cart(cart).encode()).hexdigest()
+def _cart_hash(cart: Cart, profile: UserProfile) -> str:
+    return hashlib.sha256(_canonical_cart(cart, profile).encode()).hexdigest()
 
 
-def preview_order(db: Session, user_id: str) -> dict[str, Any]:
+def preview_order(db: Session, user_id: str, *, high_value_approved: bool = False) -> dict[str, Any]:
     profile = profile_for(db, user_id)
     cart = get_active_cart(db, user_id)
     if not cart.items or not cart.restaurant_id:
         raise CommerceError("CART_EMPTY", "Add a dish before previewing the order.")
     restaurant = db.get(Restaurant, cart.restaurant_id)
-    if restaurant is None or not restaurant.is_open:
+    if restaurant is None or not restaurant_is_open(restaurant):
         raise CommerceError("RESTAURANT_CLOSED", "This restaurant cannot accept the order right now.")
     for item in cart.items:
         eligible, _ = dish_eligibility(profile, item.dish)
@@ -355,6 +450,11 @@ def preview_order(db: Session, user_id: str) -> dict[str, Any]:
     total = _cart_total(cart)
     if total > cart.budget_limit_rupees:
         raise CommerceError("BUDGET_EXCEEDED", "The cart is above the active budget limit.")
+    for item in cart.items:
+        if item.unit_price_rupees != item.dish.price_rupees:
+            raise CommerceError("PRICE_CHANGED", f"The price for {item.dish.name} changed. Update your cart and preview again.", 409)
+    if total > 2000 and not high_value_approved:
+        raise CommerceError("HIGH_VALUE_APPROVAL_REQUIRED", "Orders above ₹2,000 need an additional explicit approval before preview.", 409)
     raw_id = secrets.token_urlsafe(32)
     ttl = int(os.getenv("ORDER_CONFIRMATION_TTL_SECONDS", "300"))
     expires_at = utcnow() + timedelta(seconds=ttl)
@@ -363,7 +463,7 @@ def preview_order(db: Session, user_id: str) -> dict[str, Any]:
         user_id=user_id,
         cart_id=cart.id,
         cart_revision=cart.revision,
-        cart_hash=_cart_hash(cart),
+        cart_hash=_cart_hash(cart, profile),
         total_rupees=total,
         expires_at=expires_at,
     )
@@ -381,6 +481,9 @@ def preview_order(db: Session, user_id: str) -> dict[str, Any]:
         "fees_rupees": 0,
         "total_rupees": total,
         "eta_minutes": snapshot["eta_minutes"],
+        "eta_location_source": location_source(profile),
+        "fulfillment_mode": "SIMULATED",
+        "payment_mode": "NOT_CHARGED",
         "requires_high_value_confirmation": total > 2000,
     }
 
@@ -399,26 +502,36 @@ def _order_view(order: Order) -> dict[str, Any]:
 
 
 def place_order(db: Session, user_id: str, confirmation_id: str) -> dict[str, Any]:
+    confirmation_hash = token_digest(confirmation_id)
     confirmation = db.scalar(
-        select(OrderConfirmation).where(OrderConfirmation.id_hash == token_digest(confirmation_id)).with_for_update()
+        select(OrderConfirmation).where(OrderConfirmation.id_hash == confirmation_hash).with_for_update()
     )
-    if confirmation is None or confirmation.user_id != user_id:
+    if confirmation is None:
+        raise CommerceError("CONFIRMATION_INVALID", "That order confirmation is invalid.")
+    existing_order = db.scalar(select(Order).where(Order.confirmation_id_hash == confirmation_hash, Order.user_id == user_id))
+    if existing_order is not None:
+        return _order_view(existing_order)
+    if confirmation.user_id != user_id:
         raise CommerceError("CONFIRMATION_INVALID", "That order confirmation is invalid.")
     if confirmation.used_at is not None:
         raise CommerceError("CONFIRMATION_USED", "That confirmation has already been used.")
     if utc_naive(confirmation.expires_at) <= utcnow():
         raise CommerceError("CONFIRMATION_EXPIRED", "That confirmation expired. Preview your cart again.")
     cart = db.scalar(select(Cart).options(joinedload(Cart.items).joinedload(CartItem.dish)).where(Cart.id == confirmation.cart_id, Cart.user_id == user_id))
-    if cart is None or cart.status != "ACTIVE" or cart.revision != confirmation.cart_revision or _cart_hash(cart) != confirmation.cart_hash:
-        raise CommerceError("CONFIRMATION_STALE", "Your cart changed after preview. Preview it again.")
     profile = profile_for(db, user_id)
+    if cart is None or cart.status != "ACTIVE" or cart.revision != confirmation.cart_revision:
+        raise CommerceError("CONFIRMATION_STALE", "Your cart changed after preview. Preview it again.")
     restaurant = db.get(Restaurant, cart.restaurant_id) if cart.restaurant_id else None
-    if restaurant is None or not restaurant.is_open:
+    if restaurant is None or not restaurant_is_open(restaurant):
         raise CommerceError("RESTAURANT_CLOSED", "This restaurant is closed and cannot accept orders.")
     for item in cart.items:
+        if item.unit_price_rupees != item.dish.price_rupees:
+            raise CommerceError("PRICE_CHANGED", f"The price for {item.dish.name} changed. Preview the updated cart again.", 409)
         eligible, _ = dish_eligibility(profile, item.dish)
         if not eligible:
             raise CommerceError("RESTRICTION_VIOLATION", "The cart no longer meets your profile restrictions.")
+    if _cart_hash(cart, profile) != confirmation.cart_hash:
+        raise CommerceError("CONFIRMATION_STALE", "Your profile, delivery details, or menu changed after preview. Preview it again.")
     total = _cart_total(cart)
     if total != confirmation.total_rupees or total > cart.budget_limit_rupees:
         raise CommerceError("CONFIRMATION_STALE", "The order total changed after preview. Preview it again.")
@@ -431,14 +544,26 @@ def place_order(db: Session, user_id: str, confirmation_id: str) -> dict[str, An
         total_rupees=total,
         eta_minutes=eta,
         delivery_address=profile.address or f"{profile.city} address not set",
+        confirmation_id_hash=confirmation_hash,
     )
     for item in cart.items:
         order.items.append(OrderItem(dish_id=item.dish_id, dish_name=item.dish.name, quantity=item.quantity, unit_price_rupees=item.unit_price_rupees))
     order.events.append(OrderStatusEvent(status="PLACED"))
     confirmation.used_at = utcnow()
     cart.status = "ORDERED"
+    cart.revision += 1
     db.add(order)
-    db.commit()
+    try:
+        db.commit()
+    except StaleDataError as error:
+        db.rollback()
+        raise CommerceError("CART_STALE", "Another request changed your cart. Refresh it before trying again.", 409) from error
+    except IntegrityError:
+        db.rollback()
+        retry_order = db.scalar(select(Order).where(Order.confirmation_id_hash == confirmation_hash, Order.user_id == user_id))
+        if retry_order is not None:
+            return _order_view(retry_order)
+        raise CommerceError("ORDER_RETRY_REQUIRED", "Order placement did not complete. Check your orders before retrying.", 503)
     db.refresh(order)
     return _order_view(order)
 

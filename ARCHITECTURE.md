@@ -24,7 +24,7 @@ The team hierarchy is documented in [TEAM_WORK_PLAN.md](TEAM_WORK_PLAN.md). Runt
 | Evaluation | Python end-to-end sample-intent runner |
 | Tests | Pytest API, safety, auth, MCP protocol, and group-order tests |
 
-The API and MCP transport run in one FastAPI process. The simulator runs as a separate process locally. The Genie agent invokes the same registered MCP tool handler functions in-process, while external clients invoke those handlers over Streamable HTTP. Both paths therefore share authorization and business guards. The web agent does not make a network MCP protocol request to the mounted server. When `GROQ_API_KEY` is configured, Genie uses Groq function/tool calling. Without the key, the deterministic workflow is used. Production currently has no Groq key configured, so it runs the fallback.
+The API and MCP transport run in one FastAPI process. The simulator runs as a separate process locally. The Genie agent uses the official MCP Python client against the mounted Streamable HTTP app through an in-process ASGI transport and forwards the authenticated user's bearer token. External clients use the same endpoint over HTTP. Both paths exercise the registered tool schemas, authentication middleware and business guards. This avoids a serverless network self-call. When `GROQ_API_KEY` is configured, Genie uses Groq function/tool calling. Without the key, the deterministic workflow is used. The current deployment's LLM configuration must be checked in Vercel before claiming which mode is live.
 
 The Docker Compose setup uses PostgreSQL for local container testing. The single-process FastAPI app and local SQLite default keep direct development simple.
 
@@ -48,7 +48,7 @@ flowchart LR
 
 - **Web UI** handles signup, chat, profile controls, cart display, group ordering, and order views. It uses browser cookies for its web session.
 - **Genie workflow** extracts intent, manages conversation state, asks for clarification, applies hard constraints in server code, and waits for preview confirmation. It uses Groq tool calling when configured and a deterministic fallback otherwise. Tool traces are sent through SSE.
-- **MCP server** authenticates the bearer token, exposes the eight typed tools, and calls the commerce domain.
+- **MCP server** authenticates the bearer token, exposes the eight bounded-input and structured-output tools, and calls the commerce domain. The first-party agent reaches it through `app/mcp_client.py` and the same Streamable HTTP route.
 - **Commerce domain** owns profile data, restaurant/menu queries, carts, previews, orders, cancellation, authorization, and safety guards.
 - **Database** is the source of truth for users, catalogue, carts, confirmations, orders, group orders, and order events.
 - **Order lifecycle worker** advances accepted orders through the simulator and records each transition once.
@@ -123,7 +123,7 @@ Keep the original restaurant and dish identifiers during import. Dataset descrip
 | `carts` | UUID, user ID, restaurant ID, status, monotonic revision |
 | `cart_items` | Cart ID, dish ID, quantity, unit-price snapshot |
 | `order_confirmations` | Opaque ID, user ID, cart ID, cart revision/hash, total snapshot, expiry, used time |
-| `orders` | UUID, public order ID, user ID, restaurant ID, total snapshot, ETA, status, created time |
+| `orders` | UUID, public order ID, user ID, restaurant ID, total snapshot, ETA, status, unique confirmation digest, created time |
 | `order_items` | Order ID, dish ID, quantity, unit-price snapshot, dish-name snapshot |
 | `order_status_events` | Order ID, status, event time, unique transition key |
 
@@ -178,11 +178,11 @@ The implemented workflow follows these stages in one stateful conversation handl
 1. Intent extraction produces city, cuisine, dish, diet, allergens, spice, quantity, budget, and ETA constraints.
 2. Profile merge adds authenticated profile restrictions.
 3. Clarification checks for missing details that would materially change the result.
-4. Search invokes the registered `search_restaurants` and `get_menu` MCP tool handlers in-process.
+4. Search uses the official MCP client to call the registered `search_restaurants` and `get_menu` tools through the mounted Streamable HTTP route.
 5. Constraint validation rechecks candidate dishes and totals against structured fields.
-6. Cart preparation invokes the registered `add_to_cart` and `view_cart` handlers for accepted choices.
+6. Cart preparation calls the registered `add_to_cart` and `view_cart` MCP tools.
 7. Preview asks the server for a confirmation ID and displays a complete preview.
-8. Placement invokes the registered `place_order` handler only after explicit consent.
+8. Placement calls `place_order` only after explicit consent. A confirmation digest on the order makes a same-user retry return the existing order.
 9. Tracking uses `track_order` and safe user-visible status updates.
 
 The UI may show which tools ran and their status. It must not expose hidden prompts, private reasoning, raw tokens, or secret fields.
@@ -221,8 +221,8 @@ The current routes and Pydantic request schemas live in `app/main.py`. MCP input
 
 - Local configuration is loaded from `.env` and container environment variables. `.env.example` contains local defaults and host configuration. Production secrets are configured in Vercel and must not be committed.
 - `/health` and `/ready`, repeatable seeding, Docker Compose configuration, and a GitHub Actions test/evaluation workflow are implemented. Production is deployed at `https://twiggy-genie-pi.vercel.app/` with Neon PostgreSQL and a public Streamable HTTP MCP endpoint at `/mcp`.
-- SQLAlchemy creates tables on startup. Alembic migration history, rate limiting, structured logs, dependency scanning, backups, and deployment promotion are not implemented.
-- Production Groq tool calling is available when `GROQ_API_KEY` is set in Vercel. The current deployment uses the deterministic fallback while that secret is absent.
+- SQLAlchemy creates missing tables on startup and an additive idempotent migration adds the order confirmation digest and unique index. Alembic history, rate limiting, structured logs, dependency scanning, backups, and deployment promotion are not implemented.
+- Groq tool calling is available when `GROQ_API_KEY` is set in Vercel. The live provider configuration should be verified from Vercel settings and a safe health check rather than inferred from repository documentation.
 
 ## 12. Main risks and responses
 

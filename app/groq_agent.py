@@ -18,6 +18,7 @@ from .agent import (
     _parse_quantity,
     _set_single_cart_quantity,
     _candidate_is_allowed,
+    _clear_cart_with_mcp,
     _conversation,
     _effective_diet,
     _parse_budget,
@@ -25,6 +26,7 @@ from .agent import (
     _cuisine_hint,
     _recommendation_payload,
     _requested_allergens,
+    _requested_allergy_risks,
     SUPPORTED_CITIES,
     normalize_food_terms,
     normalize_confirmation,
@@ -61,12 +63,12 @@ TOOL_DEFINITIONS = [
         ["restaurant_id", "query", "max_price", "min_spice_level", "max_spice_level", "limit"],
     ),
     _tool_definition(
-        "add_to_cart", "Add a verified menu dish. Use after the user asked to order or add food. Always preview after changes.",
-        {"dish_id": {"type": "string"}, "quantity": {"type": "integer"}, "max_total": {"type": ["integer", "null"]}},
+        "add_to_cart", "Add a verified menu dish or set its exact cart quantity. Use operation=set and quantity=0 to remove an item. Always preview after changes.",
+        {"dish_id": {"type": "string"}, "quantity": {"type": "integer", "minimum": 0, "maximum": 20}, "max_total": {"type": ["integer", "null"]}, "operation": {"type": "string", "enum": ["add", "set"]}},
         ["dish_id", "quantity", "max_total"],
     ),
     _tool_definition("view_cart", "Read the authenticated user's current cart.", {}, []),
-    _tool_definition("preview_order", "Create an expiring cart preview. This does not place an order. Always show the preview and wait for a separate yes.", {}, []),
+    _tool_definition("preview_order", "Create an expiring cart preview. For totals above ₹2,000 set high_value_approved only after a separate user approval to prepare the preview. This does not place an order.", {"high_value_approved": {"type": "boolean"}}, ["high_value_approved"]),
     _tool_definition("place_order", "Place the saved preview only after the user replies yes to that preview in the current turn. Set confirmation_id to __CURRENT_PENDING_CONFIRMATION__.", {"confirmation_id": {"type": "string"}}, ["confirmation_id"]),
     _tool_definition("track_order", "Track an order only when the user asks to track or check its status.", {"order_id": {"type": "string"}}, ["order_id"]),
     _tool_definition("cancel_order", "Cancel an order only when the user explicitly asks to cancel it.", {"order_id": {"type": "string"}}, ["order_id"]),
@@ -89,6 +91,12 @@ SYSTEM_PROMPT = """You are Genie, Twiggy's food ordering assistant. Use the supp
 def _invoke(user_id: str, tool, *args, **kwargs):
     token = mcp_user_id.set(user_id)
     try:
+        from .mcp_client import call_tool, mcp_bearer_token
+        bearer = mcp_bearer_token.get()
+        if bearer:
+            import inspect
+            bound = inspect.signature(tool).bind_partial(*args, **kwargs)
+            return call_tool(tool.__name__, dict(bound.arguments))
         return tool(*args, **kwargs)
     except ToolError as error:
         code, separator, message = str(error).partition(": ")
@@ -110,10 +118,12 @@ def _sanitize_tool_result(name: str, result: dict[str, Any], profile: UserProfil
         diet = _effective_diet(request_text, profile.diet)
         allergens = {commerce.normalize_allergen(value) for value in (profile.allergens or [])}
         allergens.update(_requested_allergens(request_text))
+        unknown_allergens = {commerce.normalize_allergen(value) for value in (profile.allergens or [])}
+        unknown_allergens.update(_requested_allergy_risks(request_text))
         safe_dishes = []
         for row in result.get("dishes", []):
             dish = {key: row.get(key) for key in ("id", "name", "veg_type", "jain_friendly", "spice_level", "allergens", "price_rupees", "prep_minutes", "rating", "eta_minutes")}
-            if row.get("eligible_for_profile") and _candidate_is_allowed(profile, _dish_proxy(row), diet, allergens):
+            if row.get("eligible_for_profile") and _candidate_is_allowed(profile, _dish_proxy(row), diet, allergens, unknown_allergens):
                 safe_dishes.append(dish)
         restaurant = result.get("restaurant", {})
         return {"restaurant": {key: restaurant.get(key) for key in ("id", "name", "city", "cuisine", "rating", "is_open", "eta_minutes", "price_band")}, "dishes": safe_dishes}
@@ -218,11 +228,13 @@ def handle_groq_chat(
                 restrictions = state.get("groq_constraint_text") or ""
                 allergens = {commerce.normalize_allergen(value) for value in (profile.allergens or [])}
                 allergens.update(_requested_allergens(restrictions))
-                if not dish or not restaurant or not restaurant.is_open or restaurant.city.lower() != profile.city.lower() or not _candidate_is_allowed(profile, dish, _effective_diet(restrictions, profile.diet), allergens):
+                unknown_allergens = {commerce.normalize_allergen(value) for value in (profile.allergens or [])}
+                unknown_allergens.update(_requested_allergy_risks(restrictions))
+                if not dish or not restaurant or not commerce.restaurant_is_open(restaurant) or restaurant.city.lower() != profile.city.lower() or not _candidate_is_allowed(profile, dish, _effective_diet(restrictions, profile.diet), allergens, unknown_allergens):
                     raise commerce.CommerceError("RESTRICTION_VIOLATION", "The requested item no longer meets your profile or request restrictions.")
                 _invoke(user_id, add_to_cart, pending["dish_id"], pending["quantity"], max_total=pending["max_total"])
                 tool_log.append({"tool": "add_to_cart", "status": "complete", "detail": "Prepared the requested cart"})
-            preview = _invoke(user_id, preview_order)
+            preview = _invoke(user_id, preview_order, high_value_approved=True)
             tool_log.append({"tool": "preview_order", "status": "complete", "detail": f"Preview ready for ₹{preview['total_rupees']}"})
         except commerce.CommerceError as error:
             state.pop("groq_high_value_approved", None)
@@ -306,6 +318,8 @@ def handle_groq_chat(
     constraint_text = " ".join((prior_constraints, normalized))[-1800:]
     requested_allergens = {commerce.normalize_allergen(a) for a in (profile.allergens or [])}
     requested_allergens.update(_requested_allergens(constraint_text))
+    unknown_allergens = {commerce.normalize_allergen(a) for a in (profile.allergens or [])}
+    unknown_allergens.update(_requested_allergy_risks(constraint_text))
     budget, has_budget = _parse_budget(normalized, profile.budget_rupees)
     if not has_budget:
         budget, has_budget = _parse_budget(prior_constraints, profile.budget_rupees)
@@ -362,13 +376,13 @@ def handle_groq_chat(
                     dish = db.get(Dish, str(arguments.get("dish_id", "")))
                     quantity = int(arguments.get("quantity", 1))
                     restaurant = db.get(Restaurant, dish.restaurant_id) if dish else None
-                    if not dish or not restaurant or not restaurant.is_open or restaurant.city.lower() != profile.city.lower():
+                    if not dish or not restaurant or not commerce.restaurant_is_open(restaurant) or restaurant.city.lower() != profile.city.lower():
                         raise commerce.CommerceError("ITEM_UNAVAILABLE", "That dish is unavailable in your city.")
-                    if not _candidate_is_allowed(profile, dish, _effective_diet(constraint_text, profile.diet), requested_allergens):
+                    if not _candidate_is_allowed(profile, dish, _effective_diet(constraint_text, profile.diet), requested_allergens, unknown_allergens):
                         raise commerce.CommerceError("RESTRICTION_VIOLATION", "That dish does not meet the user's diet or allergen restrictions.")
                     if dish.id not in verified_dish_ids:
                         raise commerce.CommerceError("ITEM_NOT_VERIFIED", "I could not verify that dish from a safe menu result. Search a menu before adding it.")
-                    if requested_allergens and dish.allergens is None:
+                    if unknown_allergens and dish.allergens is None:
                         raise commerce.CommerceError("ALLERGEN_INFO_UNKNOWN", "That dish has incomplete allergen information and cannot be added safely.")
                     if max_eta is not None and commerce.eta_minutes(profile, restaurant, dish.prep_minutes) > max_eta:
                         raise commerce.CommerceError("ETA_EXCEEDED", "That dish is outside the delivery-time limit.")
@@ -381,7 +395,7 @@ def handle_groq_chat(
                     if re.search(r"\b(?:swap|replace|change)\b.*\b(?:for|with)\b", lower):
                         current_cart = _invoke(user_id, view_cart)
                         if current_cart.get("items"):
-                            commerce.clear_cart(db, user_id)
+                            _clear_cart_with_mcp(user_id)
                     quantity_match = re.search(r"\b(?:make it|make that|change it to|set it to)\s+(one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b", lower)
                     if quantity_match:
                         quantity_word = quantity_match.group(1)
@@ -390,7 +404,7 @@ def handle_groq_chat(
                         current_quantity = sum(int(item.get("quantity", 0)) for item in current_cart.get("items", []) if item.get("dish_id") == dish.id)
                         difference = quantity - current_quantity
                         if difference < 0:
-                            result = commerce.set_cart_quantity(db, user_id, dish.id, quantity)
+                            result = _invoke(user_id, add_to_cart, dish.id, quantity, operation="set")
                             side_effect_seen = True
                             cart_changed = True
                             safe_result = _sanitize_tool_result(name, result, profile, constraint_text)
@@ -405,12 +419,14 @@ def handle_groq_chat(
                             continue
                         quantity = difference
                     total = dish.price_rupees * quantity
+                    max_total = min(profile.budget_rupees, budget) if has_budget else profile.budget_rupees
+                    if total > max_total:
+                        raise commerce.CommerceError("BUDGET_EXCEEDED", f"That quantity totals ₹{total}, above your active ₹{max_total} profile budget.")
                     if total > 2000 and not state.get("groq_high_value_approved"):
-                        state["groq_pending_high_value"] = {"dish_id": dish.id, "quantity": quantity, "max_total": max(profile.budget_rupees, total)}
+                        state["groq_pending_high_value"] = {"dish_id": dish.id, "quantity": quantity, "max_total": max_total}
                         conversation.state = state
                         db.commit()
                         raise commerce.CommerceError("HIGH_VALUE_CONFIRMATION_REQUIRED", f"This item totals ₹{total}. Ask the user to confirm preparation of the high-value preview. Do not add it yet.")
-                    max_total = budget if has_budget else max(profile.budget_rupees, total)
                     result = _invoke(user_id, add_to_cart, dish.id, quantity, max_total=max_total)
                     side_effect_seen = True
                     cart_changed = True
@@ -421,7 +437,7 @@ def handle_groq_chat(
                         conversation.state = state
                         db.commit()
                         raise commerce.CommerceError("HIGH_VALUE_CONFIRMATION_REQUIRED", f"The cart total is ₹{cart_now['total_rupees']}. Ask the user to confirm preparation of the preview, then wait for another yes before placing it.")
-                    result = _invoke(user_id, preview_order)
+                    result = _invoke(user_id, preview_order, high_value_approved=bool(state.get("groq_high_value_approved")))
                     preview_result = result
                     state["pending_order_confirmation"] = result["confirmation_id"]
                     state.pop("groq_high_value_approved", None)
@@ -465,7 +481,7 @@ def handle_groq_chat(
             final_text = f"Your cart totals ₹{cart['total_rupees']}. Confirm that I should prepare the full preview. I will still wait for a separate yes before placing the order."
         else:
             try:
-                preview_result = _invoke(user_id, preview_order)
+                preview_result = _invoke(user_id, preview_order, high_value_approved=bool(state.get("groq_high_value_approved")))
                 state["pending_order_confirmation"] = preview_result["confirmation_id"]
                 tool_log.append({"tool": "preview_order", "status": "complete", "detail": f"Preview ready for ₹{preview_result['total_rupees']}"})
             except commerce.CommerceError as error:
