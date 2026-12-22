@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -22,6 +23,23 @@ def test_catalog_initialization_is_repeatable():
 def test_postgres_timestamps_normalize_to_utc_for_comparisons():
     offset_time = datetime(2026, 12, 22, 15, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
     assert utc_naive(offset_time) == datetime(2026, 12, 22, 10, 0)
+
+
+def test_order_timeline_sorts_mixed_database_timestamp_forms():
+    order = SimpleNamespace(
+        public_id="TG-SMOKE",
+        status="CANCELLED",
+        restaurant=SimpleNamespace(id="R001", name="Chaat Hub 1"),
+        total_rupees=100,
+        eta_minutes=30,
+        delivery_address="Bengaluru",
+        items=[],
+        events=[
+            SimpleNamespace(status="CANCELLED", created_at=datetime(2026, 12, 22, 10, 1)),
+            SimpleNamespace(status="PLACED", created_at=datetime(2026, 12, 22, 10, 0, tzinfo=timezone.utc)),
+        ],
+    )
+    assert [event["status"] for event in commerce._order_view(order)["timeline"]] == ["PLACED", "CANCELLED"]
 
 
 def test_eval_auth_catalog_and_order_confirmation(client, user_factory):

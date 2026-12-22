@@ -23,7 +23,7 @@ from sqlalchemy.orm import Session
 from . import commerce
 from .agent import handle_chat, localize_hinglish
 from .groq_agent import handle_groq_chat
-from .db import ApiToken, Order, OrderStatusEvent, SessionLocal, User, UserProfile, get_session
+from .db import ApiToken, Order, OrderStatusEvent, SessionLocal, User, UserProfile, get_session, utc_naive
 from .groups import add_group_item, checkout_group, create_group, get_group, join_group, remove_group_item
 from .mcp_server import mcp, mcp_app, mcp_user_id
 from .seed import initialize_catalog
@@ -434,7 +434,7 @@ async def order_events(request: Request, user: Annotated[User, Depends(current_u
                 orders = db.scalars(select(Order).where(Order.user_id == user_id).order_by(Order.created_at.desc()).limit(20)).all()
                 payload = []
                 for order in orders:
-                    latest_event = max(order.events, key=lambda event: event.created_at) if order.events else None
+                    latest_event = max(order.events, key=lambda event: utc_naive(event.created_at)) if order.events else None
                     payload.append({"order_id": order.public_id, "status": order.status, "updated_at": _iso(latest_event.created_at if latest_event else order.created_at)})
             signature = json.dumps(payload, sort_keys=True)
             if signature != last_signature:

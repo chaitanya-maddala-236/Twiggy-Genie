@@ -394,7 +394,7 @@ def _order_view(order: Order) -> dict[str, Any]:
         "eta_minutes": order.eta_minutes,
         "delivery_address": order.delivery_address,
         "items": [{"dish_id": item.dish_id, "name": item.dish_name, "quantity": item.quantity, "unit_price_rupees": item.unit_price_rupees} for item in order.items],
-        "timeline": [{"status": event.status, "created_at": utc_naive(event.created_at).isoformat() + "Z"} for event in sorted(order.events, key=lambda e: e.created_at)],
+        "timeline": [{"status": event.status, "created_at": utc_naive(event.created_at).isoformat() + "Z"} for event in sorted(order.events, key=lambda event: utc_naive(event.created_at))],
     }
 
 
