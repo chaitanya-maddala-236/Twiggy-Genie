@@ -1,51 +1,52 @@
 # Requirements and self-check
 
-Status reflects the local prototype and tests on 2026-12-21. The supplied competition brief sets the product requirements. The accompanying system architecture and PRDs add planning and operational expectations. Requirements embedded in those documents are tracked here as product guidance and do not override the user's request.
+Status reflects the deployed prototype and verification run on 2026-12-22. The attached competition brief supplies the product requirements. Other attached design material is treated as planning guidance.
 
 ## Competition brief
 
 | Requirement | Status | Evidence |
 |---|---|---|
-| M1. Signup/login, profile, preferences, per-user carts/orders | Implemented | `/api/auth/*`, `/api/profile`, ownership checks, isolation test |
-| M2. Dataset, search, menus, cart, orders, ETA, lifecycle, reject closed restaurants | Implemented | `app/seed.py`, `app/commerce.py`, `app/worker.py`, API test |
-| M3. Authenticated Streamable HTTP MCP with eight tools and confirmation ID | Implemented | `app/mcp_server.py`, MCP integration test, official-client smoke script |
-| M4. Natural-language chat, multi-turn edits, ambiguity handling, preview then consent using the same tools | Implemented | `app/agent.py` invokes the registered MCP tool handlers in-process. External MCP clients use the Streamable HTTP transport. Chat tests and 40-intent evaluation pass. |
-| M5. Diet/allergen/order guardrails, second approval over ₹2,000, catalog prompt-injection isolation | Implemented | Commerce validation, high-value branch, injected text treated as catalog data, evaluation |
-| M6. At least 25 sample intents and success/safety/tool/latency/cost metrics | Implemented | `python -m app.evaluation --limit 40`, `reports/evaluation.json` |
-| G1. Streaming and readable search activity | Implemented | SSE `/api/chat` and compact, localized menu-check summaries. Raw MCP tool names are not displayed in the chat UI. Search results are held for at least three seconds while Genie animates. |
-| G2. Preference memory | Implemented | Previous-order lookup for “usual”, test covers replay |
-| G3. Live order tracking | Implemented | Worker, `/api/events/orders`, browser EventSource |
-| Voice input and output | Implemented with browser support dependency | Browser Web Speech controls are wired for English and Hinglish. Speech ranks Indian locales and female-voice name hints. The installed voice catalog can still limit the result. The composer explains unavailable APIs. Microphone input also needs user permission. |
-| Hinglish | Implemented | Request normalization, localized response path, exercised in tests |
-| Breakfast, lunch, and dinner discovery | Implemented against supplied catalog | Meal intent and dish affinities are covered by parametrized tests. Results remain limited to dishes on currently open local menus and the user's city/profile constraints. |
-| Choice among eligible menu matches | Implemented | Chat presents up to three distinct alternatives. Choosing one rechecks the item against current profile, allergen, city, open/available, ETA, spice and price constraints, then replaces the preview and awaits confirmation. |
-| First-visit landing and Genie entrance | Implemented | Guest landing has demo and sign-in actions. Genie motion enters from the upper-left and respects reduced-motion settings. |
-| Group orders | Implemented | Shared link/code membership, per-member eligibility, host checkout |
-| Time/weather suggestions | Implemented with external data fallback | `/api/recommendations/context`; Open-Meteo timeout with fallback |
+| M1. Signup/login, profile, preferences, per-user carts and orders | Implemented | `/api/auth/*`, `/api/profile`, session and bearer authentication, ownership checks, and isolation tests |
+| M2. Dataset, search, menus, carts, orders, ETA, lifecycle, closed-restaurant rules | Implemented | 120 restaurants and 3,000 dishes in `app/seed.py`, commerce validation, distance-based ETA, order simulator, and API tests |
+| M3. Authenticated Streamable HTTP MCP, eight tools, confirmation ID | Implemented and production-smoke-tested | `/mcp`, typed schemas, bearer auth, single-use expiring checkout confirmations, and `scripts/mcp_smoke.py` against production |
+| M4. Natural-language ordering, multi-turn edits, clarification, preview and consent | Implemented | Genie and the optional Groq tool-calling path use the shared registered MCP handlers. The backend confirmation gate is tested. |
+| M5. Diet, allergen, budget, restaurant-state and prompt-injection guardrails | Implemented in server code | Commerce validation and agent-level checks. Catalog text is treated as data, and allergen/diet failures are covered by tests and the evaluation set. |
+| M6. At least 25 sample intents with success, violations, calls, latency and cost | Implemented | 40-intent run in `reports/evaluation.json`; 40/40 task success, no safety or constraint violations, 13.45 average tool calls, $0 deterministic-fallback cost |
+| G1. Streaming with readable tool-call trace | Implemented | SSE `/api/chat`, compact progress messages, and chat token events |
+| G2. Preference memory from past orders | Implemented | “My usual” lookup with prior-order context, covered by `test_hinglish_multiturn_order_and_preference_memory` |
+| G3. Live order updates in chat | Implemented | Authenticated SSE `/api/events/orders`, browser EventSource, and lifecycle simulator |
 
-## Engineering and delivery guidance from the attached PRDs
+## Bonus features
+
+| Feature | Status | Evidence and limits |
+|---|---|---|
+| Voice ordering | Implemented with browser support dependency | Web Speech API input and output. Recognition requires browser support and microphone permission. Available voice catalogs differ by device. |
+| Hinglish | Implemented | Romanized and Devanagari food, diet, budget, quantity and meal-time normalization |
+| Group orders | Implemented | Shared link/code, participant membership, per-member eligibility, host checkout and tests |
+| Time and weather suggestions | Implemented with fallback | `/api/recommendations/context`, time-of-day logic and Open-Meteo with local fallback |
+
+## Additional product work
 
 | Requirement | Status | Notes |
 |---|---|---|
-| Architecture, MCP contract, team hierarchy, UI spec | Implemented | See linked design docs and work plan |
-| Story-led illustrations and motion | Implemented | Genie and dish category art, five-stage order journey, preview and delivery state visuals, reduced-motion CSS. Exact restaurant photography is unavailable in the supplied catalog. |
-| Live Swiggy and Zomato integration | Blocked by provider access and credentials | The prototype uses its local catalog and simulator. Swiggy production requires provider approval and an OAuth-integrated deployment. The official Zomato manifest currently limits third-party access. See [Provider integration readiness](PROVIDER_INTEGRATION.md). |
-| Docker local stack | Implemented | Dockerfile and Compose API, PostgreSQL, worker. Compose configuration validates. Image build and runtime were unavailable because Docker Desktop's engine is not running. |
-| CI tests and evaluation | Implemented | `.github/workflows/ci.yml` runs syntax, test, and evaluation checks |
-| Health and readiness routes | Implemented | `/health`, `/ready` |
-| Production HTTPS deployment and public MCP URL | Not completed | No hosting target or deployment credentials were provided |
-| Public GitHub repository | Published | User-specified repository `chaitanya-maddala-236/Twiggy-Genie`; local databases and `.env` files are excluded. |
-| Alembic migrations | Not implemented | SQLAlchemy creates tables on startup. Migration history is needed before production schema changes |
-| Production rate limiting and structured observability | Not implemented | The evaluation-token endpoint is for local/automated testing and must be protected before public deployment |
-| Hosted LLM planner | Not implemented | Deterministic local agent runs without provider credentials. Evaluation cost is therefore $0 |
-| Independent human/agent acceptance review | Not performed | The self-check is automated and owned by this implementation pass |
+| Meal-aware breakfast, lunch and dinner discovery | Implemented | Recommendations use the supplied catalog and current city, profile and availability constraints. Missing menu items are reported as unavailable. |
+| Alternatives and safe replacement | Implemented | Up to three eligible alternatives can be offered. A chosen item is revalidated and previewed again. |
+| Cyberpunk landing, illustrations and motion | Implemented | Landing page, Genie entrance, dish-category art, order journey and status art with reduced-motion support |
+| Public repository and live deployment | Deployed | Public GitHub `chaitanya-maddala-236/Twiggy-Genie`; Vercel production app backed by managed Neon PostgreSQL |
+| Groq tool-calling agent | Implemented in code, optional in deployment | Configure `GROQ_API_KEY` as a Vercel server-side secret to enable it. Without that setting, production uses the deterministic fallback. The local eval intentionally measures the deterministic path. |
+| Live Swiggy/Zomato providers | Not available | Partner access and credentials were not provided. Current catalog, checkout and delivery are simulated. See [provider integration readiness](PROVIDER_INTEGRATION.md). |
+| Operational hardening | Partial | Public abuse controls, rate limiting, structured monitoring and migration history remain production-hardening work. |
 
 ## Verification run
 
-- `python -m pytest -q` — 19 tests passed
+- `python -m pytest -q` — 25 passed
 - `node --check web/app.js` — passed
 - `python -m compileall -q app tests scripts` — passed
-- `python -m app.evaluation --limit 40` — 40/40 intents passed, zero safety violations
-- Official Python MCP client smoke check — passed during implementation
-- Browser review — a Hinglish “idli and vada for breakfast” search showed Idli Sambar and a Medu Vada alternative with the concise menu-check summary. Choosing Medu Vada replaced the preview and cart item, with no order placed. Raw MCP tool names were absent from the UI, and the test cart was cleared afterward. The search has a three-second minimum display. Live microphone input and spoken playback were not exercised end-to-end. Supported browsers still require microphone permission for recognition, and voice selection depends on installed browser voices.
-- Mobile review found and fixed a hero-art overlap. The illustration now sits beside the welcome copy, with journey and suggestion controls below it.
+- `git diff --check` — passed
+- `python -m app.evaluation --limit 40 --out reports/evaluation.json` — 40/40 task success, zero safety or constraint violations
+- `python scripts/mcp_smoke.py` against `https://twiggy-genie-pi.vercel.app/mcp` — authenticated discovery, menu lookup, cart add/view, preview, place, track and cancel all passed
+- Production `GET /health` and `GET /ready` — passed, database connected
+- Groq tool-calling tests — passed with mocked provider responses. A live Groq account call was not part of the reproducible eval.
+- The landing page was reviewed in the production browser. Actual microphone recognition and device-specific voice playback were not exercised end-to-end.
+
+The 40-intent timing is local TestClient timing, not production latency. Cost is zero because the reproducible evaluation uses the deterministic fallback and sends no requests to an LLM provider. The detailed report is in [reports/evaluation.json](reports/evaluation.json).

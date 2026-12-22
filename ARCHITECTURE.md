@@ -18,13 +18,13 @@ The team hierarchy is documented in [TEAM_WORK_PLAN.md](TEAM_WORK_PLAN.md). Runt
 | API and commerce domain | Python 3.11+, FastAPI, SQLAlchemy |
 | Browser UI | Static HTML, CSS, and JavaScript served by FastAPI |
 | MCP | Official Python MCP SDK, Streamable HTTP, mounted at `/mcp` |
-| Database | SQLite by default, PostgreSQL supported through `DATABASE_URL` |
-| Agent | Deterministic local stateful workflow with rule-based intent parsing |
+| Database | SQLite for local use, managed Neon PostgreSQL in production |
+| Agent | Optional Groq tool-calling workflow with a deterministic local fallback |
 | Live updates | Server-Sent Events for chat and order status |
 | Evaluation | Python end-to-end sample-intent runner |
 | Tests | Pytest API, safety, auth, MCP protocol, and group-order tests |
 
-The API and MCP transport run in one FastAPI process. The simulator runs as a separate process. The Genie agent invokes the same registered MCP tool handler functions in-process, while external clients invoke those handlers over Streamable HTTP. Both paths therefore share authorization and business guards. The web agent does not make a network MCP protocol request to the mounted server. The local deterministic workflow is replaceable with an LLM planner once a provider and key are selected.
+The API and MCP transport run in one FastAPI process. The simulator runs as a separate process locally. The Genie agent invokes the same registered MCP tool handler functions in-process, while external clients invoke those handlers over Streamable HTTP. Both paths therefore share authorization and business guards. The web agent does not make a network MCP protocol request to the mounted server. When `GROQ_API_KEY` is configured, Genie uses Groq function/tool calling. Without the key, the deterministic workflow is used. Production currently has no Groq key configured, so it runs the fallback.
 
 The Docker Compose setup uses PostgreSQL for local container testing. The single-process FastAPI app and local SQLite default keep direct development simple.
 
@@ -33,12 +33,12 @@ The Docker Compose setup uses PostgreSQL for local container testing. The single
 ```mermaid
 flowchart LR
     Browser[Genie web browser] --> API[FastAPI app and static web]
-    API --> Agent[Deterministic Genie workflow]
+    API --> Agent[Groq tool caller or deterministic fallback]
     Agent --> Domain[Shared commerce domain]
     External[External MCP client] --> MCP[Streamable HTTP at /mcp]
     MCP --> Domain
     API --> Domain
-    Domain --> DB[(SQLite or PostgreSQL)]
+    Domain --> DB[(SQLite local or Neon PostgreSQL production)]
     Worker[Order lifecycle worker] --> DB
     API --> Events[Order event stream]
     Events --> Browser
@@ -47,7 +47,7 @@ flowchart LR
 ### Deployable responsibilities
 
 - **Web UI** handles signup, chat, profile controls, cart display, group ordering, and order views. It uses browser cookies for its web session.
-- **Genie workflow** extracts intent, manages conversation state, asks for clarification, applies deterministic selection, and waits for preview confirmation. Tool traces are sent through SSE.
+- **Genie workflow** extracts intent, manages conversation state, asks for clarification, applies hard constraints in server code, and waits for preview confirmation. It uses Groq tool calling when configured and a deterministic fallback otherwise. Tool traces are sent through SSE.
 - **MCP server** authenticates the bearer token, exposes the eight typed tools, and calls the commerce domain.
 - **Commerce domain** owns profile data, restaurant/menu queries, carts, previews, orders, cancellation, authorization, and safety guards.
 - **Database** is the source of truth for users, catalogue, carts, confirmations, orders, group orders, and order events.
@@ -219,10 +219,10 @@ The current routes and Pydantic request schemas live in `app/main.py`. MCP input
 
 ## 11. Operational design
 
-- Local configuration is loaded from `.env` and container environment variables. `.env.example` contains local defaults and host configuration.
-- `/health` and `/ready`, repeatable seeding, Docker Compose configuration, and a GitHub Actions test/evaluation workflow are implemented.
+- Local configuration is loaded from `.env` and container environment variables. `.env.example` contains local defaults and host configuration. Production secrets are configured in Vercel and must not be committed.
+- `/health` and `/ready`, repeatable seeding, Docker Compose configuration, and a GitHub Actions test/evaluation workflow are implemented. Production is deployed at `https://twiggy-genie-pi.vercel.app/` with Neon PostgreSQL and a public Streamable HTTP MCP endpoint at `/mcp`.
 - SQLAlchemy creates tables on startup. Alembic migration history, rate limiting, structured logs, dependency scanning, backups, and deployment promotion are not implemented.
-- No public host or deployment credentials are configured. A deployment target must support HTTPS and Streamable HTTP for `/mcp`.
+- Production Groq tool calling is available when `GROQ_API_KEY` is set in Vercel. The current deployment uses the deterministic fallback while that secret is absent.
 
 ## 12. Main risks and responses
 
