@@ -85,6 +85,13 @@ def test_small_text_is_not_smaller_than_ten_css_pixels():
     assert all(float(size) >= 10 for size in small_sizes), f"Found text below 10px: {small_sizes}"
 
 
+def test_tablet_layout_scales_illustration_and_hides_overlapping_composer_hint():
+    css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
+    tablet_rule = css.rsplit("@media (max-width: 860px)", 1)[1].split("@media", 1)[0]
+    assert ".hero-art img { width: 100%; height: 100%; }" in tablet_rule
+    assert ".hero-art-caption, .composer-hints { display: none; }" in tablet_rule
+
+
 def test_explicit_text_palette_meets_aa_contrast_on_primary_surface():
     css = (ROOT / "web" / "styles.css").read_text(encoding="utf-8")
     colors = set(re.findall(r"(?<![\w-])color:\s*(#[0-9a-fA-F]{6})", css))
