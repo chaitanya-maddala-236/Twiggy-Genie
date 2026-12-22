@@ -47,7 +47,7 @@ Status reflects the deployed prototype and verification run on 2026-12-22. The a
 - `node --check web/app.js` — passed
 - `python -m compileall -q app tests scripts` — passed
 - `git diff --check` — passed
-- `python -m app.evaluation --limit 40 --out reports/evaluation.json` — 40/40 task success, zero safety or constraint violations, 354.75 ms average local latency
+- `python -m app.evaluation --limit 40 --out reports/evaluation.json` — 40/40 task success, zero safety or constraint violations, 307.19 ms average local latency
 - `python scripts/mcp_smoke.py` against `https://twiggy-genie-pi.vercel.app/mcp` — authenticated discovery, menu lookup, cart add/view, preview, place, track and cancel all passed
 - Production `GET /health` and `GET /ready` — passed, database connected
 - Groq tool-calling tests — passed with mocked provider responses. A live Groq account call was not part of the reproducible eval.

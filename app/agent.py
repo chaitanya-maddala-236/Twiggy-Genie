@@ -117,7 +117,7 @@ def _effective_diet(text: str, profile_diet: str) -> str:
 
 
 def _cuisine_hint(text: str) -> str | None:
-    known = ["Chinese", "South Indian", "North Indian", "Italian", "Continental", "Biryani", "Street Food", "Dessert", "Fast Food", "Mughlai", "Andhra", "Punjabi"]
+    known = ["Chinese", "South Indian", "North Indian", "Italian", "Continental", "Biryani", "Street Food", "Desserts", "Dessert", "Healthy", "Seafood", "Fast Food", "Mughlai", "Andhra", "Punjabi"]
     lower = text.lower()
     for cuisine in known:
         if cuisine.lower() in lower:

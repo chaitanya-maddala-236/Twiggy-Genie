@@ -14,6 +14,7 @@ from app.db import Dish, Restaurant, SessionLocal
 from app.llm_provider import GroqProvider, LLMConfigurationError, LLMProviderError, validate_llm_configuration
 from app.security import resolve_token
 import app.main as main_module
+import app.groq_agent as groq_agent
 
 
 def test_local_commerce_provider_reports_dataset_availability_and_eta(client, user_factory, monkeypatch):
@@ -109,6 +110,44 @@ def test_configured_provider_failure_does_not_fall_back_or_claim_order(client, u
     assert response.status_code == 504
     assert response.json()["error"]["code"] == "LLM_TIMEOUT"
     assert client.get("/api/orders", headers=headers).json()["orders"] == []
+
+
+def test_groq_meal_request_cannot_be_filtered_as_a_cuisine(client, user_factory, monkeypatch):
+    headers = user_factory("veg", [], "Bengaluru", 500)
+    with SessionLocal() as db:
+        user = resolve_token(db, headers["Authorization"].split(" ", 1)[1])
+        assert user
+        captured = []
+
+        def record_invoke(user_id, tool, *args, **kwargs):
+            if tool is groq_agent.search_restaurants:
+                captured.append(kwargs)
+                return {"restaurants": [], "applied_constraints": {}}
+            if tool is groq_agent.view_cart:
+                return {"items": [], "total_rupees": 0}
+            raise AssertionError(f"Unexpected tool call {tool}")
+
+        class FakeProvider:
+            def __init__(self):
+                self.responses = [
+                    {
+                        "role": "assistant",
+                        "tool_calls": [{"id": "search-1", "type": "function", "function": {"name": "search_restaurants", "arguments": json.dumps({"city": "Bengaluru", "cuisine": "breakfast", "open_now": True, "limit": 20})}}],
+                    },
+                    {"role": "assistant", "content": "I checked the available restaurants."},
+                ]
+
+            def call_tools(self, messages, tools):
+                return self.responses.pop(0)
+
+            def handle_tool_results(self, messages, assistant_message, tool_results):
+                messages.append(assistant_message)
+                messages.extend({"role": "tool", **item} for item in tool_results)
+
+        monkeypatch.setattr(groq_agent, "_invoke", record_invoke)
+        result = groq_agent.handle_groq_chat(db, user.id, "Find vegetarian breakfast options under 300", provider=FakeProvider())
+        assert result["text"] == "I checked the available restaurants."
+        assert captured and captured[0]["cuisine"] is None
 
 
 def test_groq_provider_handles_structured_tool_calls_and_streaming(monkeypatch):
