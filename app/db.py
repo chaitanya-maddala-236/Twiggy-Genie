@@ -235,8 +235,13 @@ engine = create_engine(DATABASE_URL, **_engine_options)
 SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
 
 
-def create_schema() -> None:
-    Base.metadata.create_all(bind=engine)
+def create_schema(bind=None) -> None:
+    """Create missing tables, optionally on a caller-owned connection.
+
+    Startup passes its locked SQLAlchemy connection here so concurrent
+    serverless cold starts cannot race while PostgreSQL creates the schema.
+    """
+    Base.metadata.create_all(bind=engine if bind is None else bind)
 
 
 def get_session():

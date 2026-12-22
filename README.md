@@ -68,7 +68,9 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The Compose environment use
 
 ## Vercel deployment
 
-Vercel runs the FastAPI app as a serverless function. Connect a managed PostgreSQL database before using signup, carts, or orders. Set its pooled connection string as `DATABASE_URL_POOLED` when the provider supplies one. The app falls back to `DATABASE_URL` for providers with a single connection string. The app creates its schema and seeds the bundled catalog during startup when the database is empty. The Vercel configuration includes the web assets and catalog data in the function bundle.
+Production app: [https://twiggy-genie-pi.vercel.app/](https://twiggy-genie-pi.vercel.app/)
+
+Vercel runs the FastAPI app as a serverless function. Connect a managed PostgreSQL database before using signup, carts, or orders. Set its pooled connection string as `DATABASE_URL_POOLED` when the provider supplies one. The app falls back to `DATABASE_URL` for providers with a single connection string. Startup creates the schema and initializes the bundled catalog while holding a PostgreSQL advisory lock, so concurrent serverless cold starts do not race on table creation or dataset inserts. The Vercel configuration includes the web assets and catalog data in the function bundle.
 
 The local `app.worker` process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. This remains a simulated ordering prototype. Live Swiggy or Zomato menus, checkout, delivery dispatch, and provider tracking need the partner access described in [Provider integration readiness](PROVIDER_INTEGRATION.md). Public production use also needs deployment-grade abuse controls and monitoring.
 

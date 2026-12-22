@@ -23,10 +23,10 @@ from sqlalchemy.orm import Session
 from . import commerce
 from .agent import handle_chat, localize_hinglish
 from .groq_agent import handle_groq_chat
-from .db import ApiToken, Order, OrderStatusEvent, SessionLocal, User, UserProfile, create_schema, get_session
+from .db import ApiToken, Order, OrderStatusEvent, SessionLocal, User, UserProfile, get_session
 from .groups import add_group_item, checkout_group, create_group, get_group, join_group, remove_group_item
 from .mcp_server import mcp, mcp_app, mcp_user_id
-from .seed import seed_catalog
+from .seed import initialize_catalog
 from .security import create_user, issue_token, resolve_token, token_digest, verify_password
 
 
@@ -115,11 +115,7 @@ def _iso(value: datetime | None) -> str | None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    create_schema()
-    with SessionLocal() as db:
-        count = db.query(commerce.Restaurant).count()
-    if count < 120:
-        seed_catalog()
+    initialize_catalog()
     async with mcp_app.router.lifespan_context(mcp_app):
         yield
 

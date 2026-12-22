@@ -9,7 +9,14 @@ from app import commerce
 from app.agent import _effective_diet, _meal_intent, _parse_budget, _parse_quantity, normalize_food_terms, normalize_hinglish
 from app.db import Dish, Order, OrderConfirmation, Restaurant, SessionLocal, utcnow
 from app.mcp_server import mcp
+from app.seed import initialize_catalog
 from app.security import token_digest
+
+
+def test_catalog_initialization_is_repeatable():
+    first = initialize_catalog()
+    second = initialize_catalog()
+    assert first == second == {"restaurants": 120, "dishes": 3000}
 
 
 def test_eval_auth_catalog_and_order_confirmation(client, user_factory):
