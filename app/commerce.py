@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from .db import Cart, CartItem, Dish, Order, OrderConfirmation, OrderItem, OrderStatusEvent, Restaurant, User, UserProfile, utcnow
+from .db import Cart, CartItem, Dish, Order, OrderConfirmation, OrderItem, OrderStatusEvent, Restaurant, User, UserProfile, utc_naive, utcnow
 from .security import token_digest
 
 
@@ -394,7 +394,7 @@ def _order_view(order: Order) -> dict[str, Any]:
         "eta_minutes": order.eta_minutes,
         "delivery_address": order.delivery_address,
         "items": [{"dish_id": item.dish_id, "name": item.dish_name, "quantity": item.quantity, "unit_price_rupees": item.unit_price_rupees} for item in order.items],
-        "timeline": [{"status": event.status, "created_at": event.created_at.isoformat() + "Z"} for event in sorted(order.events, key=lambda e: e.created_at)],
+        "timeline": [{"status": event.status, "created_at": utc_naive(event.created_at).isoformat() + "Z"} for event in sorted(order.events, key=lambda e: e.created_at)],
     }
 
 
@@ -406,7 +406,7 @@ def place_order(db: Session, user_id: str, confirmation_id: str) -> dict[str, An
         raise CommerceError("CONFIRMATION_INVALID", "That order confirmation is invalid.")
     if confirmation.used_at is not None:
         raise CommerceError("CONFIRMATION_USED", "That confirmation has already been used.")
-    if confirmation.expires_at <= utcnow():
+    if utc_naive(confirmation.expires_at) <= utcnow():
         raise CommerceError("CONFIRMATION_EXPIRED", "That confirmation expired. Preview your cart again.")
     cart = db.scalar(select(Cart).options(joinedload(Cart.items).joinedload(CartItem.dish)).where(Cart.id == confirmation.cart_id, Cart.user_id == user_id))
     if cart is None or cart.status != "ACTIVE" or cart.revision != confirmation.cart_revision or _cart_hash(cart) != confirmation.cart_hash:
@@ -468,7 +468,7 @@ def advance_order_lifecycle(db: Session, step_seconds: int = 8) -> int:
     changed = 0
     orders = db.scalars(select(Order).where(Order.status.in_(list(transitions.keys())))).all()
     for order in orders:
-        elapsed = (now - order.created_at).total_seconds()
+        elapsed = (now - utc_naive(order.created_at)).total_seconds()
         expected_steps = min(4, int(elapsed // max(1, step_seconds)))
         target_index = ["PLACED", "ACCEPTED", "PREPARING", "OUT_FOR_DELIVERY", "DELIVERED"].index(order.status)
         if expected_steps > target_index:

@@ -19,6 +19,18 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def utc_naive(value: datetime) -> datetime:
+    """Normalize database datetimes to the app's naive-UTC convention.
+
+    PostgreSQL returns values from ``DateTime(timezone=True)`` as aware UTC
+    datetimes, while SQLite returns naive datetimes. Normalize both before
+    doing Python-side comparisons or arithmetic.
+    """
+    if value.tzinfo is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
 def new_id() -> str:
     return str(uuid4())
 

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
 
 from app import commerce
 from app.agent import _effective_diet, _meal_intent, _parse_budget, _parse_quantity, normalize_food_terms, normalize_hinglish
-from app.db import Dish, Order, OrderConfirmation, Restaurant, SessionLocal, utcnow
+from app.db import Dish, Order, OrderConfirmation, Restaurant, SessionLocal, utc_naive, utcnow
 from app.mcp_server import mcp
 from app.seed import initialize_catalog
 from app.security import token_digest
@@ -17,6 +17,11 @@ def test_catalog_initialization_is_repeatable():
     first = initialize_catalog()
     second = initialize_catalog()
     assert first == second == {"restaurants": 120, "dishes": 3000}
+
+
+def test_postgres_timestamps_normalize_to_utc_for_comparisons():
+    offset_time = datetime(2026, 12, 22, 15, 30, tzinfo=timezone(timedelta(hours=5, minutes=30)))
+    assert utc_naive(offset_time) == datetime(2026, 12, 22, 10, 0)
 
 
 def test_eval_auth_catalog_and_order_confirmation(client, user_factory):

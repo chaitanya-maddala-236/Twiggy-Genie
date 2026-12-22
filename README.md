@@ -110,7 +110,7 @@ Latest local run, 2026-12-22
 | Task success | 100% |
 | Constraint violations | 0 |
 | Average tool calls | 13.45 |
-| Average chat request latency | 184.75 ms |
+| Average chat request latency | 395.61 ms |
 | Estimated LLM cost | $0.0000 |
 
 Latency is local TestClient timing and the cost is zero because the reproducible eval runs with the deterministic fallback and does not call an LLM provider. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).

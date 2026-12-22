@@ -7,7 +7,7 @@ from datetime import timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .db import ApiToken, User, UserProfile, utcnow
+from .db import ApiToken, User, UserProfile, utc_naive, utcnow
 
 
 def hash_password(password: str) -> str:
@@ -43,7 +43,7 @@ def resolve_token(db: Session, token: str | None) -> User | None:
     if not token:
         return None
     record = db.scalar(select(ApiToken).where(ApiToken.token_hash == token_digest(token)))
-    if record is None or record.expires_at <= utcnow():
+    if record is None or utc_naive(record.expires_at) <= utcnow():
         return None
     return db.get(User, record.user_id)
 
