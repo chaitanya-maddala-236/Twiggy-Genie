@@ -20,6 +20,10 @@ services:
       WEB_ORIGIN: http://127.0.0.1:8000
       ORDER_CONFIRMATION_TTL_SECONDS: 300
       MCP_ALLOWED_HOSTS: localhost,localhost:*,127.0.0.1,127.0.0.1:*,api,api:*
+      COMMERCE_PROVIDER: ${COMMERCE_PROVIDER:-twiggy_local}
+      LLM_PROVIDER: ${LLM_PROVIDER:-local}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
     ports:
       - "8000:8000"
     depends_on:

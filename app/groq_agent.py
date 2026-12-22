@@ -31,6 +31,7 @@ from .agent import (
     normalize_hinglish,
 )
 from .db import Conversation, Dish, Restaurant, UserProfile
+from .llm_provider import GroqProvider, LLMProvider, LLMProviderError
 from .mcp_server import (
     add_to_cart,
     cancel_order,
@@ -142,15 +143,19 @@ def _messages_from_state(state: dict[str, Any], system: str, user_text: str) -> 
     return messages
 
 
-def _request_groq(messages: list[dict[str, Any]], api_key: str, model: str) -> dict[str, Any]:
-    response = httpx.post(
-        os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1/chat/completions"),
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={"model": model, "messages": messages, "tools": TOOL_DEFINITIONS, "tool_choice": "auto", "temperature": 0.15, "max_tokens": 900},
-        timeout=httpx.Timeout(35.0, connect=8.0),
+def _request_groq(
+    messages: list[dict[str, Any]],
+    api_key: str | None = None,
+    model: str | None = None,
+    *,
+    provider: LLMProvider | None = None,
+) -> dict[str, Any]:
+    active_provider = provider or GroqProvider(
+        api_key=api_key if api_key is not None else os.getenv("GROQ_API_KEY", ""),
+        model=model or os.getenv("GROQ_MODEL", "openai/gpt-oss-20b"),
+        base_url=os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1/chat/completions"),
     )
-    response.raise_for_status()
-    return response.json()["choices"][0]["message"]
+    return active_provider.call_tools(messages, TOOL_DEFINITIONS)
 
 
 def _tool_detail(name: str, result: dict[str, Any]) -> str:
@@ -180,10 +185,15 @@ def _profile_context(profile: UserProfile, constraints: str) -> str:
     )
 
 
-def handle_groq_chat(db: Session, user_id: str, message: str, session_id: str | None = None, language: str = "en") -> dict[str, Any] | None:
-    api_key = os.getenv("GROQ_API_KEY", "").strip()
-    if not api_key:
-        return None
+def handle_groq_chat(
+    db: Session,
+    user_id: str,
+    message: str,
+    session_id: str | None = None,
+    language: str = "en",
+    provider: LLMProvider | None = None,
+) -> dict[str, Any]:
+    active_provider = provider or GroqProvider.from_environment()
     raw_text = message.strip()
     normalized = normalize_food_terms(normalize_hinglish(raw_text) if language == "hinglish" else raw_text)
     lower = normalized.lower().strip().rstrip(".! ")
@@ -304,7 +314,6 @@ def handle_groq_chat(db: Session, user_id: str, message: str, session_id: str | 
     max_spice = 2 if re.search(r"\b(?:mild|less spicy|not spicy|kam teekha)\b", constraint_text, re.I) else None
     cuisine = _cuisine_hint(constraint_text)
     verified_dish_ids = set(state.get("groq_verified_dish_ids") or [])
-    model = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
     language_instruction = "Answer in Hinglish." if language == "hinglish" else "Answer in English."
     prompt = SYSTEM_PROMPT + "\n" + language_instruction + "\n" + _profile_context(profile, constraint_text)
     messages = _messages_from_state(state, prompt, normalized)
@@ -317,16 +326,19 @@ def handle_groq_chat(db: Session, user_id: str, message: str, session_id: str | 
 
     for _ in range(8):
         try:
-            assistant = _request_groq(messages, api_key, model)
-        except (httpx.HTTPError, KeyError, ValueError, TypeError) as error:
+            assistant = _request_groq(messages, provider=active_provider)
+        except (LLMProviderError, httpx.HTTPError, KeyError, ValueError, TypeError) as error:
             last_error = error
             break
         assistant = {key: assistant.get(key) for key in ("role", "content", "tool_calls") if key in assistant}
-        messages.append(assistant)
         tool_calls = assistant.get("tool_calls") or []
         if not tool_calls:
+            messages.append(assistant)
             final_text = str(assistant.get("content") or "").strip()
+            if not final_text:
+                raise LLMProviderError("LLM_RESPONSE_EMPTY", "Groq returned no answer or tool call. Please retry.", 502)
             break
+        tool_results: list[dict[str, str]] = []
         for call in tool_calls:
             function = call.get("function", {})
             name = function.get("name", "")
@@ -379,13 +391,13 @@ def handle_groq_chat(db: Session, user_id: str, message: str, session_id: str | 
                             cart_changed = True
                             safe_result = _sanitize_tool_result(name, result, profile, constraint_text)
                             tool_log.append({"tool": name, "status": "complete", "detail": f"Set {dish.name} quantity to {quantity}"})
-                            messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps(safe_result, ensure_ascii=False)})
+                            tool_results.append({"tool_call_id": call.get("id", ""), "content": json.dumps(safe_result, ensure_ascii=False)})
                             continue
                         if difference == 0:
                             result = current_cart
                             safe_result = _sanitize_tool_result(name, result, profile, constraint_text)
                             tool_log.append({"tool": name, "status": "complete", "detail": f"Cart already has {quantity} × {dish.name}"})
-                            messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps(safe_result, ensure_ascii=False)})
+                            tool_results.append({"tool_call_id": call.get("id", ""), "content": json.dumps(safe_result, ensure_ascii=False)})
                             continue
                         quantity = difference
                     total = dish.price_rupees * quantity
@@ -430,13 +442,16 @@ def handle_groq_chat(db: Session, user_id: str, message: str, session_id: str | 
                 result = {"error": getattr(error, "code", "TOOL_ERROR"), "message": getattr(error, "message", str(error))}
                 tool_log.append({"tool": name or "unknown_tool", "status": "blocked", "detail": result["message"]})
                 safe_result = result
-            messages.append({"role": "tool", "tool_call_id": call.get("id", ""), "content": json.dumps(safe_result, ensure_ascii=False)})
+            tool_results.append({"tool_call_id": call.get("id", ""), "content": json.dumps(safe_result, ensure_ascii=False)})
+        active_provider.handle_tool_results(messages, assistant, tool_results)
     else:
         final_text = "I couldn't finish that safely. Please try again with the dish, budget, and delivery preference you want."
 
     if last_error is not None:
         if not side_effect_seen:
-            return None
+            if isinstance(last_error, LLMProviderError):
+                raise last_error
+            raise LLMProviderError("LLM_PROVIDER_ERROR", "The configured Groq provider could not finish the response. Your cart and order remain unchanged.", 502) from last_error
         final_text = "I had trouble finishing the chat response. Your cart is still safe. Please review the cart below before continuing."
 
     cart = _invoke(user_id, view_cart)

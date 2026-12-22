@@ -8,13 +8,15 @@ Status reflects the deployed prototype and verification run on 2026-12-22. The a
 |---|---|---|
 | M1. Signup/login, profile, preferences, per-user carts and orders | Implemented | `/api/auth/*`, `/api/profile`, session and bearer authentication, ownership checks, and isolation tests |
 | M2. Dataset, search, menus, carts, orders, ETA, lifecycle, closed-restaurant rules | Implemented | 120 restaurants and 3,000 dishes in `app/seed.py`, commerce validation, distance-based ETA, order simulator, and API tests |
+| Local commerce provider and partner extension points | Implemented | `RestaurantProvider`, `OrderProvider`, and `TwiggyLocalProvider` serve REST and MCP. `SwiggyProvider` and `ZomatoProvider` fail closed until authorized access exists. Orders are labeled `SIMULATED`. |
 | M3. Authenticated Streamable HTTP MCP, eight tools, confirmation ID | Implemented and production-smoke-tested | `/mcp`, typed schemas, bearer auth, single-use expiring checkout confirmations, and `scripts/mcp_smoke.py` against production |
 | M4. Natural-language ordering, multi-turn edits, clarification, preview and consent | Implemented | Genie and the optional Groq tool-calling path use the shared registered MCP handlers. Ambiguous acknowledgements do not place orders, a new request invalidates an earlier preview, and quantity edits require one unambiguous active cart item. |
 | M5. Diet, allergen, budget, restaurant-state and prompt-injection guardrails | Implemented in server code | Commerce validation and agent-level checks. Catalog text is treated as data, and allergen/diet failures are covered by tests and the evaluation set. |
-| M6. At least 25 sample intents with success, violations, calls, latency and cost | Implemented | 40-intent run in `reports/evaluation.json`; 40/40 task success, no safety or constraint violations, 13.45 average tool calls, $0 deterministic-fallback cost |
+| M6. At least 25 sample intents with success, violations, calls, latency and cost | Implemented | 40-intent run in `reports/evaluation.json`; 40/40 task success, no safety or constraint violations, 13.45 average tool calls, $0 because the evaluation explicitly selects local deterministic chat |
 | G1. Streaming with readable tool-call trace | Implemented | SSE `/api/chat`, compact progress messages, and chat token events |
 | G2. Preference memory from past orders | Implemented | “My usual” lookup with prior-order context, covered by `test_hinglish_multiturn_order_and_preference_memory` |
 | G3. Live order updates in chat | Implemented | Authenticated SSE `/api/events/orders`, browser EventSource, and lifecycle simulator |
+| Server-side LLM provider configuration | Implemented | `LLMProvider` and `GroqProvider`, server-only environment configuration, explicit local mode, sanitized timeout/provider errors, and no fallback after Groq failure |
 
 ## Bonus features
 
@@ -35,20 +37,20 @@ Status reflects the deployed prototype and verification run on 2026-12-22. The a
 | User trust and recovery details | Implemented | Checkout items show diet and catalog allergen notes, the UI explains cross-contact limits, failed chat responses preserve the draft, and modals restore keyboard focus |
 | Browser favicon | Implemented | Original Twiggy Genie SVG favicon at `web/assets/favicon.svg` |
 | Public repository and live deployment | Deployed | Public GitHub `chaitanya-maddala-236/Twiggy-Genie`; Vercel production app backed by managed Neon PostgreSQL |
-| Groq tool-calling agent | Implemented in code, optional in deployment | Configure `GROQ_API_KEY` as a Vercel server-side secret to enable it. Without that setting, production uses the deterministic fallback. The local eval intentionally measures the deterministic path. |
-| Live Swiggy/Zomato providers | Not available | Partner access and credentials were not provided. Current catalog, checkout and delivery are simulated. See [provider integration readiness](PROVIDER_INTEGRATION.md). |
+| Groq tool-calling agent | Implemented | `LLM_PROVIDER=groq` and server-side `GROQ_API_KEY`; `GROQ_MODEL` is configurable. `LLM_PROVIDER=local` keeps commerce and the deterministic chat available without any LLM credentials. |
+| Live Swiggy/Zomato providers | Future adapters only | `SwiggyProvider` and `ZomatoProvider` fail closed. No partner credentials or live data are claimed. Current catalog, checkout and delivery are simulated. See [provider integration readiness](PROVIDER_INTEGRATION.md). |
 | Operational hardening | Partial | Public abuse controls, rate limiting, structured monitoring and migration history remain production-hardening work. |
 
 ## Verification run
 
-- `python -m pytest -q` — 27 passed
+- `python -m pytest -q` — 37 passed
 - `node --check web/app.js` — passed
 - `python -m compileall -q app tests scripts` — passed
 - `git diff --check` — passed
-- `python -m app.evaluation --limit 40 --out reports/evaluation.json` — 40/40 task success, zero safety or constraint violations, 333.19 ms average local latency
+- `python -m app.evaluation --limit 40 --out reports/evaluation.json` — 40/40 task success, zero safety or constraint violations, 354.75 ms average local latency
 - `python scripts/mcp_smoke.py` against `https://twiggy-genie-pi.vercel.app/mcp` — authenticated discovery, menu lookup, cart add/view, preview, place, track and cancel all passed
 - Production `GET /health` and `GET /ready` — passed, database connected
 - Groq tool-calling tests — passed with mocked provider responses. A live Groq account call was not part of the reproducible eval.
 - The landing page was reviewed in the production browser. Actual microphone recognition and device-specific voice playback were not exercised end-to-end.
 
-The 40-intent timing is local TestClient timing, not production latency. Cost is zero because the reproducible evaluation uses the deterministic fallback and sends no requests to an LLM provider. The detailed report is in [reports/evaluation.json](reports/evaluation.json).
+The 40-intent timing is local TestClient timing, not production latency. Cost is zero because the reproducible evaluation uses `LLM_PROVIDER=local` and sends no requests to an LLM provider. The detailed report is in [reports/evaluation.json](reports/evaluation.json).

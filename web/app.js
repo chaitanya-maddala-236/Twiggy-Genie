@@ -10,6 +10,8 @@ const state = {
   lastOrderStatuses: new Map(),
   eventController: null,
   modalReturnFocus: null,
+  signupCoordinates: null,
+  pendingProfileCoordinates: null,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -302,7 +304,12 @@ function appendOrderCard(wrapper, order) {
   card.dataset.orderId = order.order_id;
   const title = document.createElement("div");
   title.className = "preview-card-title";
-  title.innerHTML = "<span>ORDER TRACKING</span><span class=\"order-live-tag\">LIVE</span>";
+  const titleLabel = document.createElement("span");
+  titleLabel.textContent = "ORDER TRACKING";
+  const sourceLabel = document.createElement("span");
+  sourceLabel.className = "order-source-tag";
+  sourceLabel.textContent = order.fulfillment_mode === "SIMULATED" ? "LOCAL SIMULATOR" : "PARTNER FULFILLMENT";
+  title.append(titleLabel, sourceLabel);
   const line = document.createElement("div");
   line.className = "preview-line order-summary-line";
   line.textContent = `${order.order_id} · ${money(order.total_rupees)}`;
@@ -361,7 +368,12 @@ function appendOrderCard(wrapper, order) {
       cancel.disabled = false;
     }
   });
-  card.append(title, line, eta, itemSummary, address, journey, cancel);
+  const fulfillmentNote = document.createElement("div");
+  fulfillmentNote.className = "order-fulfillment-note";
+  fulfillmentNote.textContent = order.fulfillment_mode === "SIMULATED"
+    ? "Order status and delivery progress are simulated by Twiggy's local commerce backend."
+    : "Order status is supplied by the connected delivery provider.";
+  card.append(title, line, eta, itemSummary, address, fulfillmentNote, journey, cancel);
   wrapper.append(card);
   updateOrderCardStatus(order.order_id, order.status);
   state.lastOrderStatuses.set(order.order_id, order.status);
@@ -580,6 +592,10 @@ document.addEventListener("keydown", (event) => {
 });
 function setAuthMode(mode) {
   state.authMode = mode;
+  if (mode === "login") {
+    state.signupCoordinates = null;
+    $("signup-location-status").textContent = "Optional. Browser permission is requested only when pressed.";
+  }
   $("login-tab").classList.toggle("selected", mode === "login");
   $("signup-tab").classList.toggle("selected", mode === "signup");
   $("signup-fields").hidden = mode !== "signup";
@@ -1000,6 +1016,10 @@ function showProfileModal() {
 
 async function editProfile() {
   const form = $("profile-edit-form");
+  state.pendingProfileCoordinates = null;
+  $("profile-location-status").textContent = Number.isFinite(state.profile.latitude) && Number.isFinite(state.profile.longitude)
+    ? "A precise ETA location is already saved. Press to update it."
+    : "Optional. Browser permission is requested only when pressed.";
   form.elements.city.value = state.profile.city;
   form.elements.address.value = state.profile.address || "";
   form.elements.diet.value = state.profile.diet;
@@ -1013,6 +1033,7 @@ async function submitProfileEdit(event) {
   const data = Object.fromEntries(new FormData(event.currentTarget).entries());
   data.budget = Number(data.budget);
   data.allergens = String(data.allergens || "").split(",").map((value) => value.trim()).filter(Boolean);
+  if (state.pendingProfileCoordinates) Object.assign(data, state.pendingProfileCoordinates);
   try {
     const profile = await api("/api/profile", { method: "PATCH", body: JSON.stringify(data) });
     showProfile(profile);
@@ -1029,6 +1050,7 @@ async function submitAuth(event) {
   if (state.authMode === "signup") {
     data.budget = Number(data.budget || 500);
     data.allergens = String(data.allergens || "").split(",").map((value) => value.trim()).filter(Boolean);
+    if (state.signupCoordinates) Object.assign(data, state.signupCoordinates);
   }
   try {
     const result = await api(path, { method: "POST", body: JSON.stringify(data) });
@@ -1039,6 +1061,32 @@ async function submitAuth(event) {
     await tryJoinDeepLink();
     toast(`Welcome, ${result.user.display_name}`);
   } catch (error) { $("auth-error").textContent = error.message; }
+}
+
+function requestDeviceLocation(statusId, target) {
+  const status = $(statusId);
+  if (!navigator.geolocation) {
+    status.textContent = "This browser does not support location. ETA will use your city center.";
+    return;
+  }
+  status.textContent = "Waiting for browser location permission…";
+  navigator.geolocation.getCurrentPosition(
+    ({ coords }) => {
+      const coordinates = { latitude: Number(coords.latitude), longitude: Number(coords.longitude) };
+      if (!Number.isFinite(coordinates.latitude) || !Number.isFinite(coordinates.longitude)) {
+        status.textContent = "The browser returned an invalid location. ETA will use your city center.";
+        return;
+      }
+      if (target === "signup") state.signupCoordinates = coordinates;
+      else state.pendingProfileCoordinates = coordinates;
+      status.textContent = "Location ready. It will be saved to your Twiggy profile for ETA estimates.";
+    },
+    (error) => {
+      const reason = error.code === 1 ? "Permission was declined" : error.code === 3 ? "Location request timed out" : "Location is unavailable";
+      status.textContent = `${reason}. ETA will use your city center.`;
+    },
+    { enableHighAccuracy: false, timeout: 10000, maximumAge: 300000 },
+  );
 }
 
 async function launchDemo() {
@@ -1079,10 +1127,12 @@ $("profile-button").addEventListener("click", showProfileModal);
 $("orders-button").addEventListener("click", loadOrders);
 $("login-tab").addEventListener("click", () => setAuthMode("login"));
 $("signup-tab").addEventListener("click", () => setAuthMode("signup"));
+$("signup-use-location").addEventListener("click", () => requestDeviceLocation("signup-location-status", "signup"));
 $("auth-form").addEventListener("submit", submitAuth);
 $("demo-button").addEventListener("click", launchDemo);
 $("signout-button").addEventListener("click", async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch {} state.token = null; sessionStorage.removeItem("tg_token"); sessionStorage.removeItem("tg_session_id"); closeModal($("profile-modal")); closeModal($("auth-modal")); $("message-list").replaceChildren(); $("welcome-block").hidden = false; setJourneyStage("craving"); showGuestLanding(); });
 $("edit-profile-button").addEventListener("click", editProfile);
+$("profile-use-location").addEventListener("click", () => requestDeviceLocation("profile-location-status", "profile"));
 $("profile-edit-form").addEventListener("submit", submitProfileEdit);
 $("chat-form").addEventListener("submit", (event) => { event.preventDefault(); sendChat($("chat-input").value); });
 $("chat-input").addEventListener("input", (event) => { event.target.style.height = "auto"; event.target.style.height = `${Math.min(event.target.scrollHeight, 120)}px`; $("send-button").disabled = !event.target.value.trim() || !state.profile; });

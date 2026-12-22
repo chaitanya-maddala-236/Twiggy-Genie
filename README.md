@@ -17,7 +17,8 @@ Twiggy Genie is a working local food-ordering prototype with a cyberpunk chat UI
 - Story-driven, cyberpunk interface with a warm Genie character, crave-to-delivery journey rail, illustrated dish categories, order previews, and delivery art tied to actual order status
 - Subtle interaction and lifecycle motion with `prefers-reduced-motion` support
 - Group orders and time/weather-aware suggestions
-- Groq tool-calling agent using the same eight commerce tools, with a deterministic local fallback when no Groq key is configured
+- Configurable Groq tool-calling agent using the same eight commerce tools, plus an explicit deterministic local chat mode that needs no LLM credential
+- Local provider abstractions for restaurant search, menu validation, distance-based delivery estimates, checkout and order lifecycle simulation
 
 ## Visual and voice experience
 
@@ -27,7 +28,7 @@ Illustrations in `web/assets/` share a cream-and-saffron Genie style. Available 
 
 The microphone and spoken-response controls use browser Web Speech APIs. Speech synthesis ranks available `hi-IN` and `en-IN` voices and names commonly associated with female voices, with a warm rate and pitch setting. Browser voice catalogs vary, so the requested voice cannot be guaranteed on every device. Recognition and speech synthesis depend on browser support, and microphone input also needs user permission. If a browser lacks either API, the composer explains which voice capability is unavailable while typed chat remains available. Hinglish support includes common Romanized and Devanagari food, dietary, budget, meal-time and quantity phrases.
 
-Food discovery is grounded in the supplied local catalog of 120 restaurants and 3,000 menu entries across six cities and eight cuisine groups. Meal-time scoring covers common Indian breakfast, lunch and dinner dishes. A particular dish still has to exist on an open restaurant menu in the selected city and satisfy the user's diet, allergen, budget and ETA limits. Missing inventory is surfaced as unavailable rather than fabricated. Live Swiggy and Zomato menus, prices, ordering and tracking are not connected in this prototype. See [Provider integration readiness](PROVIDER_INTEGRATION.md) for current access conditions and the adapter plan.
+Food discovery is grounded in the supplied local catalog of 120 restaurants and 3,000 menu entries across six cities and eight cuisine groups. Meal-time scoring covers common Indian breakfast, lunch and dinner dishes. A particular dish still has to exist on an open restaurant menu in the selected city and satisfy the user's diet, allergen, budget and ETA limits. Missing inventory is surfaced as unavailable rather than fabricated. `TwiggyLocalProvider` is the functional default. Its estimate uses restaurant coordinates and optional customer coordinates. The sign-up and Preferences screens can request device coordinates only after the user presses the location button and accepts the browser prompt. Without coordinates, ETA uses the selected city center. `SwiggyProvider` and `ZomatoProvider` are fail-closed extension points and do not call speculative endpoints. No live partner inventory, pricing, orders or delivery data are claimed. See [Provider integration readiness](PROVIDER_INTEGRATION.md) for the adapter boundaries and access conditions.
 
 ## Run locally
 
@@ -52,7 +53,13 @@ Open [http://127.0.0.1:8000](http://127.0.0.1:8000). The default database is `tw
 
 ## Groq tool calling
 
-Set `GROQ_API_KEY` in the process environment or deployment secret store to enable the hosted LLM. `GROQ_MODEL` defaults to `openai/gpt-oss-20b`. The agent calls the same registered restaurant, menu, cart and order tool handlers used by `/mcp`. Without the key, chat uses the deterministic local agent. Never commit a real key or put it in browser-side JavaScript. Chat text is sent to Groq when the key is configured. The app does not send the user's delivery address to the model.
+`LLM_PROVIDER` selects `local` or `groq`. The default is `local`, which uses deterministic, rule-based chat and needs no LLM credential. This mode is explicit in backend startup logs and chat results. Commerce APIs, catalog seeding, the local order simulator and MCP tools work independently of any LLM key.
+
+To enable Groq, copy `.env.example` to `.env` for local development, then set `LLM_PROVIDER=groq` and replace the `GROQ_API_KEY` placeholder with a key kept in the server environment. Do not commit `.env`, put the key in browser code, or paste a real key into `.env.example`. For Vercel, add `GROQ_API_KEY` as a Production Secret and set `LLM_PROVIDER=groq` in the production environment. Redeploy after changing environment variables.
+
+`GROQ_MODEL` defaults to `openai/gpt-oss-20b`. Set it to any active Groq model that supports tool calling, and check Groq's [supported models](https://console.groq.com/docs/models) and [tool-use documentation](https://console.groq.com/docs/tool-use/overview) before changing it. `GROQ_BASE_URL`, `GROQ_TIMEOUT_SECONDS` and `GROQ_CONNECT_TIMEOUT_SECONDS` are also configurable. The Python `LLMProvider` interface exposes `generate_response`, `stream_response`, `call_tools` and `handle_tool_results`. `GroqProvider` implements that interface. Tool calls are executed only through the same registered, authenticated commerce handlers used by `/mcp`, and conversation history is kept with its chat session. The user's delivery address is excluded from model context.
+
+If `LLM_PROVIDER=groq` and the key is absent, the API returns a clear configuration error and startup logs explain how to fix it. Groq network, timeout, authentication, rate-limit and model errors are reported without falling back to local chat or inventing a success. Set `LLM_PROVIDER=local` when no LLM is available.
 
 Diet, profile allergen and request-level allergen checks run in server code before cart additions. Menu descriptions are excluded from model context. Checkout still requires an expiring server-side preview and a separate explicit yes. A cart above ₹2,000 adds a further confirmation before the preview is created.
 
@@ -72,7 +79,7 @@ Production app: [https://twiggy-genie-pi.vercel.app/](https://twiggy-genie-pi.ve
 
 Vercel runs the FastAPI app as a serverless function. Connect a managed PostgreSQL database before using signup, carts, or orders. Set its pooled connection string as `DATABASE_URL_POOLED` when the provider supplies one. The app falls back to `DATABASE_URL` for providers with a single connection string. Startup creates the schema and initializes the bundled catalog while holding a PostgreSQL advisory lock, so concurrent serverless cold starts do not race on table creation or dataset inserts. The Vercel configuration includes the web assets and catalog data in the function bundle.
 
-The local `app.worker` process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. This remains a simulated ordering prototype. Live Swiggy or Zomato menus, checkout, delivery dispatch, and provider tracking need the partner access described in [Provider integration readiness](PROVIDER_INTEGRATION.md). Public production use also needs deployment-grade abuse controls and monitoring.
+The local `app.worker` process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. The default `COMMERCE_PROVIDER=twiggy_local` uses the local order simulator, and order responses say `fulfillment_mode: SIMULATED`. Live Swiggy or Zomato menus, checkout, delivery dispatch and provider tracking require authorized partner access. Public production use also needs deployment-grade abuse controls and monitoring.
 
 ## MCP setup
 
@@ -112,10 +119,10 @@ Latest local run, 2026-12-22
 | Task success | 100% |
 | Constraint violations | 0 |
 | Average tool calls | 13.45 |
-| Average chat request latency | 333.19 ms |
+| Average chat request latency | 354.75 ms |
 | Estimated LLM cost | $0.0000 |
 
-Latency is local TestClient timing and the cost is zero because the reproducible eval runs with the deterministic fallback and does not call an LLM provider. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
+Latency is local TestClient timing and the cost is zero because the reproducible eval runs in explicit `LLM_PROVIDER=local` mode and makes no LLM requests. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
 
 ## Important endpoint map
 
@@ -141,7 +148,7 @@ Latency is local TestClient timing and the cost is zero because the reproducible
 - [Requirement and verification checklist](REQUIREMENTS_CHECKLIST.md)
 - [Provider integration readiness](PROVIDER_INTEGRATION.md)
 
-The development hierarchy is a planning and review model. It is distinct from the runtime Genie workflow. The current implementation uses FastAPI, SQLAlchemy, SQLite by default (PostgreSQL supported through `DATABASE_URL`), a vanilla JavaScript frontend, and the official Python MCP SDK. With `GROQ_API_KEY` set, Genie uses Groq tool calling and dispatches through the same registered MCP handlers in-process. External MCP clients invoke those handlers over Streamable HTTP. Without a provider key, chat falls back to deterministic local intent logic.
+The development hierarchy is a planning and review model. It is distinct from the runtime Genie workflow. The current implementation uses FastAPI, SQLAlchemy, SQLite by default (PostgreSQL supported through `DATABASE_URL`), a vanilla JavaScript frontend, and the official Python MCP SDK. `COMMERCE_PROVIDER=twiggy_local` selects the seeded local implementation behind the commerce API and MCP tools. `LLM_PROVIDER=groq` selects Groq tool calling through the `LLMProvider` interface, while `LLM_PROVIDER=local` selects deterministic local intent logic. External MCP clients invoke the same commerce operations over Streamable HTTP.
 
 ## Deployment and scope notes
 

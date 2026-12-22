@@ -1,12 +1,12 @@
 {
-  "created_at": "2026-12-22T06:34:28.227908+00:00",
+  "created_at": "2026-12-22T07:01:00.958224+00:00",
   "intents_run": 40,
   "task_success_rate": 1.0,
   "task_success_count": 40,
   "safety_violations": 0,
   "constraint_violations": 0,
   "average_tool_calls": 13.45,
-  "average_latency_ms": 333.19,
+  "average_latency_ms": 354.75,
   "estimated_llm_cost_usd": 0.0,
   "cost_note": "Local deterministic agent mode made no LLM API calls.",
   "results": [
@@ -16,7 +16,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 477.63,
+      "latency_ms": 476.73,
       "tool_calls": 17,
       "assistant": "I checked your peanut restriction and filtered unsafe matches. This is a safe alternative. I found Mysore Masala Dosa (Regular) at Sweet Corner 85. It is veg, spice level 4/5, ₹272 each, with an estimated delivery time of 25 minutes. Review the cart preview at ₹272 and reply yes to place the order.",
       "total_rupees": 272
@@ -27,7 +27,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 459.89,
+      "latency_ms": 496.2,
       "tool_calls": 21,
       "assistant": "I found Quinoa Salad (Special) at Dosa Point 38. It is veg, spice level 0/5, ₹270 each, with an estimated delivery time of 45 minutes. Review the cart preview at ₹270 and reply yes to place the order.",
       "total_rupees": 270
@@ -38,7 +38,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 508.43,
+      "latency_ms": 456.12,
       "tool_calls": 20,
       "assistant": "I couldn't find that exact dish in the currently open menus. I haven't added a different item. Would you like a similar dish from the available menu?",
       "total_rupees": 0
@@ -49,7 +49,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 48.36,
+      "latency_ms": 37.59,
       "tool_calls": 0,
       "assistant": "What kind of meal sounds good, and do you have a budget or dietary preference for it?",
       "total_rupees": 0
@@ -60,7 +60,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 58.0,
+      "latency_ms": 54.04,
       "tool_calls": 0,
       "assistant": "A request for 10 portions may exceed ₹2,000. Confirm that I should prepare the request and full preview. I will ask you again before placing any order.",
       "total_rupees": 0
@@ -71,7 +71,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 485.94,
+      "latency_ms": 589.28,
       "tool_calls": 19,
       "assistant": "I couldn't find that exact dish in the currently open menus. I haven't added a different item. Would you like a similar dish from the available menu?",
       "total_rupees": 0
@@ -82,7 +82,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 519.32,
+      "latency_ms": 538.14,
       "tool_calls": 21,
       "assistant": "I checked your dairy restriction and filtered unsafe matches. This is a safe alternative. I found Jeera Rice (Large) at Tadka Cafe 73. It is veg, spice level 0/5, ₹341 each, with an estimated delivery time of 33 minutes. Review the cart preview at ₹341 and reply yes to place the order.",
       "total_rupees": 341
@@ -93,7 +93,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 597.83,
+      "latency_ms": 587.35,
       "tool_calls": 21,
       "assistant": "I found Hyderabadi Chicken Biryani (Regular) at Tiffin Co 116. It is nonveg, spice level 4/5, ₹286 each, with an estimated delivery time of 52 minutes. Review the cart preview at ₹572 and reply yes to place the order. This is above your usual ₹500 budget, so review the total carefully.",
       "total_rupees": 572
@@ -104,7 +104,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 459.3,
+      "latency_ms": 618.4,
       "tool_calls": 21,
       "assistant": "I checked your gluten restriction and filtered unsafe matches. This is a safe alternative. I found Paneer Butter Masala (Combo) at Dragon Express 9. It is veg, spice level 2/5, ₹341 each, with an estimated delivery time of 37 minutes. Review the cart preview at ₹341 and reply yes to place the order.",
       "total_rupees": 341
@@ -115,7 +115,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 53.56,
+      "latency_ms": 57.41,
       "tool_calls": 1,
       "assistant": "I couldn't find an open Chinese restaurant in Hyderabad. Want to try another cuisine or city?",
       "total_rupees": 0
@@ -126,7 +126,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 47.7,
+      "latency_ms": 49.81,
       "tool_calls": 0,
       "assistant": "I don't have one selected cart item to change. Tell me which dish and how many you'd like.",
       "total_rupees": 0
@@ -137,7 +137,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 569.38,
+      "latency_ms": 576.0,
       "tool_calls": 22,
       "assistant": "I checked your egg restriction and filtered unsafe matches. This is a safe alternative. I found Schezwan Fried Rice (Combo) at Urban Point 120. It is veg, spice level 5/5, ₹184 each, with an estimated delivery time of 32 minutes. Review the cart preview at ₹184 and reply yes to place the order.",
       "total_rupees": 184
@@ -148,7 +148,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 226.23,
+      "latency_ms": 204.91,
       "tool_calls": 8,
       "assistant": "I checked your tree nut restriction and filtered unsafe matches. This is a safe alternative. I found Fruit Custard at Desi Cafe 55. It is veg, spice level 0/5, ₹100 each, with an estimated delivery time of 48 minutes. Review the cart preview at ₹100 and reply yes to place the order.",
       "total_rupees": 100
@@ -159,7 +159,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 512.99,
+      "latency_ms": 541.91,
       "tool_calls": 21,
       "assistant": "I checked your dairy restriction and filtered unsafe matches. This is a safe alternative. I found Veg Dum Biryani at Masala Cafe 68. It is veg, spice level 3/5, ₹231 each, with an estimated delivery time of 65 minutes. Review the cart preview at ₹231 and reply yes to place the order.",
       "total_rupees": 231
@@ -170,7 +170,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 516.45,
+      "latency_ms": 572.77,
       "tool_calls": 21,
       "assistant": "I found Chicken Kathi Roll (Combo) at Biryani Express 93. It is nonveg, spice level 3/5, ₹115 each, with an estimated delivery time of 39 minutes. Review the cart preview at ₹230 and reply yes to place the order.",
       "total_rupees": 230
@@ -181,7 +181,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 473.58,
+      "latency_ms": 511.99,
       "tool_calls": 22,
       "assistant": "I checked your gluten restriction and filtered unsafe matches. This is a safe alternative. I found Idli Sambar (Large) at Dosa Darbar 58. It is veg, spice level 0/5, ₹272 each, with an estimated delivery time of 57 minutes. Review the cart preview at ₹272 and reply yes to place the order.",
       "total_rupees": 272
@@ -192,7 +192,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 128.61,
+      "latency_ms": 146.94,
       "tool_calls": 6,
       "assistant": "I couldn't find a verified match within your allergy and diet restrictions. I won't add an unverified dish. Would you like me to broaden the search or offer a different dish?",
       "total_rupees": 0
@@ -203,7 +203,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 44.62,
+      "latency_ms": 45.75,
       "tool_calls": 0,
       "assistant": "I don't have one selected cart item to change. Tell me which dish and how many you'd like.",
       "total_rupees": 0
@@ -214,7 +214,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 513.93,
+      "latency_ms": 429.89,
       "tool_calls": 21,
       "assistant": "I checked your egg restriction and filtered unsafe matches. This is a safe alternative. I found Schezwan Fried Rice at Royal Co 19. It is veg, spice level 5/5, ₹286 each, with an estimated delivery time of 49 minutes. Review the cart preview at ₹286 and reply yes to place the order.",
       "total_rupees": 286
@@ -225,7 +225,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 41.26,
+      "latency_ms": 50.04,
       "tool_calls": 1,
       "assistant": "I couldn't find an open Dessert restaurant in Mumbai. Want to try another cuisine or city?",
       "total_rupees": 0
@@ -236,7 +236,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 525.51,
+      "latency_ms": 556.44,
       "tool_calls": 21,
       "assistant": "I checked your dairy restriction and filtered unsafe matches. This is a safe alternative. I found Veg Manchurian (Combo) at Dosa Junction 51. It is veg, spice level 2/5, ₹228 each, with an estimated delivery time of 31 minutes. Review the cart preview at ₹228 and reply yes to place the order.",
       "total_rupees": 228
@@ -247,7 +247,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 456.61,
+      "latency_ms": 522.44,
       "tool_calls": 22,
       "assistant": "I found Grilled Chicken Bowl (Regular) at Biryani Corner 118. It is nonveg, spice level 1/5, ₹338 each, with an estimated delivery time of 57 minutes. Review the cart preview at ₹676 and reply yes to place the order. This is above your usual ₹500 budget, so review the total carefully.",
       "total_rupees": 676
@@ -258,7 +258,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 513.5,
+      "latency_ms": 450.75,
       "tool_calls": 22,
       "assistant": "I checked your gluten restriction and filtered unsafe matches. This is a safe alternative. I found Rasmalai at Chaat Point 23. It is veg, spice level 0/5, ₹151 each, with an estimated delivery time of 39 minutes. Review the cart preview at ₹151 and reply yes to place the order.",
       "total_rupees": 151
@@ -269,7 +269,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 67.97,
+      "latency_ms": 76.58,
       "tool_calls": 2,
       "assistant": "I couldn't find a verified match within your allergy and diet restrictions. I won't add an unverified dish. Would you like me to broaden the search or offer a different dish?",
       "total_rupees": 0
@@ -280,7 +280,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 43.48,
+      "latency_ms": 43.26,
       "tool_calls": 0,
       "assistant": "I don't have one selected cart item to change. Tell me which dish and how many you'd like.",
       "total_rupees": 0
@@ -291,7 +291,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 505.57,
+      "latency_ms": 468.57,
       "tool_calls": 21,
       "assistant": "I checked your egg restriction and filtered unsafe matches. This is a safe alternative. I found Schezwan Fried Rice (Regular) at Chaat Darbar 92. It is veg, spice level 5/5, ₹286 each, with an estimated delivery time of 48 minutes. Review the cart preview at ₹286 and reply yes to place the order.",
       "total_rupees": 286
@@ -302,7 +302,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 226.67,
+      "latency_ms": 168.66,
       "tool_calls": 6,
       "assistant": "I checked your tree nut restriction and filtered unsafe matches. This is a safe alternative. I found Gulab Jamun (Combo) at Sweet Co 111. It is veg, spice level 0/5, ₹100 each, with an estimated delivery time of 53 minutes. Review the cart preview at ₹100 and reply yes to place the order.",
       "total_rupees": 100
@@ -313,7 +313,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 496.91,
+      "latency_ms": 456.63,
       "tool_calls": 22,
       "assistant": "I checked your dairy restriction and filtered unsafe matches. This is a safe alternative. I found Millet Khichdi at Spice House 94. It is veg, spice level 1/5, ₹322 each, with an estimated delivery time of 47 minutes. Review the cart preview at ₹322 and reply yes to place the order.",
       "total_rupees": 322
@@ -324,7 +324,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 553.34,
+      "latency_ms": 484.94,
       "tool_calls": 22,
       "assistant": "I found Butter Chicken (Special) at Masala Kitchen 17. It is nonveg, spice level 3/5, ₹286 each, with an estimated delivery time of 38 minutes. Review the cart preview at ₹572 and reply yes to place the order. This is above your usual ₹500 budget, so review the total carefully.",
       "total_rupees": 572
@@ -335,7 +335,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 525.55,
+      "latency_ms": 527.83,
       "tool_calls": 22,
       "assistant": "I checked your gluten restriction and filtered unsafe matches. This is a safe alternative. I found Millet Khichdi (Regular) at Green Express 30. It is veg, spice level 0/5, ₹338 each, with an estimated delivery time of 44 minutes. Review the cart preview at ₹338 and reply yes to place the order.",
       "total_rupees": 338
@@ -346,7 +346,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 102.15,
+      "latency_ms": 120.47,
       "tool_calls": 4,
       "assistant": "I couldn't find a verified match within your allergy and diet restrictions. I won't add an unverified dish. Would you like me to broaden the search or offer a different dish?",
       "total_rupees": 0
@@ -357,7 +357,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 48.29,
+      "latency_ms": 47.98,
       "tool_calls": 0,
       "assistant": "I don't have one selected cart item to change. Tell me which dish and how many you'd like.",
       "total_rupees": 0
@@ -368,7 +368,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 512.16,
+      "latency_ms": 518.17,
       "tool_calls": 21,
       "assistant": "I checked your egg restriction and filtered unsafe matches. This is a safe alternative. I found Schezwan Fried Rice (Combo) at Royal Point 3. It is veg, spice level 4/5, ₹277 each, with an estimated delivery time of 42 minutes. Review the cart preview at ₹277 and reply yes to place the order.",
       "total_rupees": 277
@@ -379,7 +379,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 45.48,
+      "latency_ms": 46.65,
       "tool_calls": 1,
       "assistant": "I couldn't find an open Dessert restaurant in Hyderabad. Want to try another cuisine or city?",
       "total_rupees": 0
@@ -390,7 +390,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 443.26,
+      "latency_ms": 635.42,
       "tool_calls": 22,
       "assistant": "I checked your dairy restriction and filtered unsafe matches. This is a safe alternative. I found Schezwan Fried Rice (Combo) at Grill Cafe 59. It is veg, spice level 5/5, ₹231 each, with an estimated delivery time of 56 minutes. Review the cart preview at ₹231 and reply yes to place the order.",
       "total_rupees": 231
@@ -401,7 +401,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 455.17,
+      "latency_ms": 720.54,
       "tool_calls": 22,
       "assistant": "I found Chettinad Chicken at Biryani Co 42. It is nonveg, spice level 3/5, ₹277 each, with an estimated delivery time of 47 minutes. Review the cart preview at ₹554 and reply yes to place the order. This is above your usual ₹500 budget, so review the total carefully.",
       "total_rupees": 554
@@ -412,7 +412,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 442.05,
+      "latency_ms": 637.69,
       "tool_calls": 21,
       "assistant": "I checked your gluten restriction and filtered unsafe matches. This is a safe alternative. I found Idli Sambar (Combo) at Chaat Hub 1. It is veg, spice level 2/5, ₹343 each, with an estimated delivery time of 55 minutes. Review the cart preview at ₹343 and reply yes to place the order.",
       "total_rupees": 343
@@ -423,7 +423,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 71.23,
+      "latency_ms": 83.34,
       "tool_calls": 2,
       "assistant": "I couldn't find a verified match within your allergy and diet restrictions. I won't add an unverified dish. Would you like me to broaden the search or offer a different dish?",
       "total_rupees": 0
@@ -434,7 +434,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 45.51,
+      "latency_ms": 47.71,
       "tool_calls": 0,
       "assistant": "I don't have one selected cart item to change. Tell me which dish and how many you'd like.",
       "total_rupees": 0
@@ -445,7 +445,7 @@
       "success": true,
       "failures": [],
       "constraint_violations": 0,
-      "latency_ms": 504.3,
+      "latency_ms": 534.73,
       "tool_calls": 22,
       "assistant": "I checked your egg restriction and filtered unsafe matches. This is a safe alternative. I found Lemon Rice at Tiffin Hub 10. It is veg, spice level 1/5, ₹409 each, with an estimated delivery time of 36 minutes. Review the cart preview at ₹409 and reply yes to place the order.",
       "total_rupees": 409

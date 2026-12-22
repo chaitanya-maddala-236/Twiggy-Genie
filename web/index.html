@@ -5,12 +5,12 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#080b14" />
   <title>Twiggy Genie — Food, on your terms</title>
-  <link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg?v=ux-trust-6" />
-  <link rel="apple-touch-icon" href="/static/assets/favicon.svg?v=ux-trust-6" />
+  <link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg?v=partner-llm-7" />
+  <link rel="apple-touch-icon" href="/static/assets/favicon.svg?v=partner-llm-7" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css?v=ux-trust-6" />
+  <link rel="stylesheet" href="/static/styles.css?v=partner-llm-7" />
 </head>
 <body>
   <div class="ambient ambient-a" aria-hidden="true"></div>
@@ -130,10 +130,12 @@
         <div class="signup-fields" id="signup-fields" hidden>
           <label>City<select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label>
           <label>Delivery address<input name="address" autocomplete="street-address" placeholder="Street and area" /></label>
+          <div class="location-control"><button class="location-button" id="signup-use-location" type="button">Use device location for ETA</button><span id="signup-location-status" role="status" aria-live="polite">Optional. Browser permission is requested only when pressed.</span></div>
           <label>Diet preference<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">No restriction</option></select></label>
           <label>Default budget in ₹<input name="budget" type="number" min="1" value="500" /></label>
           <label>Allergens to avoid, comma separated<input name="allergens" placeholder="peanut, dairy" /></label>
           <p class="form-hint">Genie filters listed ingredients. Menus may not include kitchen cross-contact details, so verify medical allergies with the restaurant.</p>
+          <p class="form-hint">Your street address is used for delivery. Optional device coordinates improve ETA estimates and are sent only to Twiggy's backend.</p>
         </div>
         <div class="form-error" id="auth-error" role="alert"></div>
         <button class="preview-button auth-submit" type="submit"><span id="auth-submit-label">Sign in</span><span>↗</span></button>
@@ -152,10 +154,12 @@
       <form class="profile-edit-form" id="profile-edit-form" hidden>
         <label>City<select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label>
         <label>Delivery address<input name="address" autocomplete="street-address" /></label>
+        <div class="location-control"><button class="location-button" id="profile-use-location" type="button">Update device location for ETA</button><span id="profile-location-status" role="status" aria-live="polite">Optional. Browser permission is requested only when pressed.</span></div>
         <label>Diet preference<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">No restriction</option></select></label>
         <label>Default budget in ₹<input name="budget" type="number" min="1" /></label>
         <label>Allergens to avoid, comma separated<input name="allergens" /></label>
         <p class="form-hint">Genie filters listed ingredients. Menu data cannot confirm kitchen cross-contact safety.</p>
+        <p class="form-hint">Your street address is used for delivery. Optional device coordinates improve ETA estimates and are sent only to Twiggy's backend.</p>
         <button class="preview-button" type="submit"><span>Save preferences</span><span>↗</span></button>
       </form>
       <button class="demo-button" id="edit-profile-button" type="button">Edit preferences <span>↗</span></button>
@@ -184,6 +188,6 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=ux-trust-6" defer></script>
+  <script src="/static/app.js?v=partner-llm-7" defer></script>
 </body>
 </html>

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 from datetime import datetime
 from contextlib import asynccontextmanager
@@ -11,18 +12,24 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import httpx
+from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT / ".env", override=False)
+
 from . import commerce
 from .agent import handle_chat, localize_hinglish
+from .commerce_provider import get_commerce_provider
 from .groq_agent import handle_groq_chat
+from .llm_provider import GroqProvider, LLMConfigurationError, LLMProviderError, llm_provider_mode, validate_llm_configuration
 from .db import ApiToken, Order, OrderStatusEvent, SessionLocal, User, UserProfile, get_session, utc_naive
 from .groups import add_group_item, checkout_group, create_group, get_group, join_group, remove_group_item
 from .mcp_server import mcp, mcp_app, mcp_user_id
@@ -30,9 +37,9 @@ from .seed import initialize_catalog
 from .security import create_user, issue_token, resolve_token, token_digest, verify_password
 
 
-ROOT = Path(__file__).resolve().parents[1]
 WEB_DIR = ROOT / "web"
 bearer = HTTPBearer(auto_error=False)
+logger = logging.getLogger("twiggy.api")
 
 
 class EvalTokenRequest(BaseModel):
@@ -115,6 +122,7 @@ def _iso(value: datetime | None) -> str | None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    validate_llm_configuration()
     initialize_catalog()
     async with mcp_app.router.lifespan_context(mcp_app):
         yield
@@ -271,58 +279,57 @@ def restaurants(
     max_eta_minutes: int | None = None,
     limit: int = 20,
 ):
-    return commerce.search_restaurants(db, user.id, city=city, cuisine=cuisine, min_rating=min_rating, max_eta_minutes=max_eta_minutes, limit=limit)
+    return get_commerce_provider().search_restaurants(db, user.id, city=city, cuisine=cuisine, min_rating=min_rating, max_eta_minutes=max_eta_minutes, limit=limit)
 
 
 @app.get("/api/restaurants/{restaurant_id}/menu")
 def menu(restaurant_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)], query: str | None = None, max_price: int | None = None, limit: int = 100):
-    return commerce.get_menu(db, user.id, restaurant_id, query_text=query, max_price=max_price, limit=limit)
+    return get_commerce_provider().get_restaurant_menu(db, user.id, restaurant_id, query_text=query, max_price=max_price, limit=limit)
 
 
 @app.get("/api/cart")
 def read_cart(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return commerce.serialize_cart(db, user.id)
+    return get_commerce_provider().view_cart(db, user.id)
 
 
 @app.post("/api/cart/items")
 def cart_add(payload: CartAddRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return commerce.add_to_cart(db, user.id, payload.dish_id, payload.quantity, payload.max_total)
+    return get_commerce_provider().add_to_cart(db, user.id, payload.dish_id, payload.quantity, max_total=payload.max_total)
 
 
 @app.delete("/api/cart/items/{dish_id}")
 def cart_remove(dish_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return commerce.remove_from_cart(db, user.id, dish_id)
+    return get_commerce_provider().remove_from_cart(db, user.id, dish_id)
 
 
 @app.patch("/api/cart/items/{dish_id}")
 def cart_quantity(dish_id: str, payload: CartQuantityRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return commerce.set_cart_quantity(db, user.id, dish_id, payload.quantity)
+    return get_commerce_provider().set_cart_quantity(db, user.id, dish_id, payload.quantity)
 
 
 @app.delete("/api/cart")
 def cart_clear(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return commerce.clear_cart(db, user.id)
+    return get_commerce_provider().clear_cart(db, user.id)
 
 
 @app.post("/api/orders/preview")
 def order_preview(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return commerce.preview_order(db, user.id)
+    return get_commerce_provider().preview_order(db, user.id)
 
 
 @app.post("/api/orders")
 def order_place(payload: ConfirmationRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return commerce.place_order(db, user.id, payload.confirmation_id)
+    return get_commerce_provider().create_order(db, user.id, payload.confirmation_id)
 
 
 @app.get("/api/orders/{order_id}")
 def order_track(order_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    commerce.advance_order_lifecycle(db, step_seconds=int(os.getenv("ORDER_STEP_SECONDS", "8")))
-    return commerce.get_order(db, user.id, order_id)
+    return get_commerce_provider().get_order_status(db, user.id, order_id)
 
 
 @app.post("/api/orders/{order_id}/cancel")
 def order_cancel(order_id: str, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    return commerce.cancel_order(db, user.id, order_id)
+    return get_commerce_provider().cancel_order(db, user.id, order_id)
 
 
 @app.post("/api/groups")
@@ -398,16 +405,32 @@ def recommendation_context(user: Annotated[User, Depends(current_user)]):
 
 @app.get("/api/orders")
 def order_history(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    provider = get_commerce_provider()
     commerce.advance_order_lifecycle(db, step_seconds=int(os.getenv("ORDER_STEP_SECONDS", "8")))
     orders = db.scalars(select(Order).where(Order.user_id == user.id).order_by(Order.created_at.desc()).limit(50)).all()
-    return {"orders": [commerce.get_order(db, user.id, order.public_id) for order in orders]}
+    return {"orders": [provider.get_order_status(db, user.id, order.public_id, advance=False) for order in orders]}
 
 
 @app.post("/api/chat")
 def chat(payload: ChatRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
-    result = handle_groq_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
-    if result is None:
+    try:
+        provider_mode = llm_provider_mode()
+    except LLMConfigurationError as error:
+        logger.error("LLM request blocked by configuration [%s]: %s", error.code, error.message)
+        return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
+    if provider_mode == "groq":
+        try:
+            result = handle_groq_chat(db, user.id, payload.message, payload.session_id, language=payload.language, provider=GroqProvider.from_environment())
+        except LLMConfigurationError as error:
+            logger.error("LLM request blocked by configuration [%s]: %s", error.code, error.message)
+            return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
+        except LLMProviderError as error:
+            logger.error("Configured LLM request failed [%s]: %s", error.code, error.message)
+            return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
+        result["llm_provider"] = "groq"
+    else:
         result = handle_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
+        result["llm_provider"] = "local_deterministic"
     if payload.language == "hinglish":
         result["text"] = localize_hinglish(result.get("text", ""))
 

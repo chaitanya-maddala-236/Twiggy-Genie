@@ -195,6 +195,10 @@ h1 { font-size: clamp(38px, 5vw, 58px); line-height: .98; letter-spacing: -.065e
 .auth-form { display: grid; gap: 11px; }
 .auth-form label { display: grid; gap: 6px; color: #9badc2; font-size: 10px; }
 .form-hint { margin: -4px 0 1px; color: #91a1b3; font-size: 9px; line-height: 1.5; }
+.location-control { display: grid; gap: 6px; }
+.location-control span { color: #8295aa; font: 8px/1.45 var(--mono); }
+.location-button { min-height: 32px; border: 1px solid rgba(0,217,245,.3); border-radius: 5px; padding: 6px 9px; background: rgba(0,217,245,.045); color: #a9d9e2; cursor: pointer; font: 9px var(--mono); text-align: left; }
+.location-button:hover { border-color: rgba(0,217,245,.65); color: #e5fbff; }
 .auth-form input, .auth-form select { height: 37px; width: 100%; background: #0b1220; border: 1px solid #29394e; border-radius: 5px; padding: 0 10px; color: var(--text); font-size: 11px; }
 .signup-fields { display: grid; gap: 11px; }
 .form-error { color: #ff95a3; font-size: 10px; min-height: 15px; }
@@ -398,6 +402,8 @@ body[data-journey-stage="delivery"] .journey-step[data-journey-step="delivery"] 
 .empty-genie { width: 98px; height: 96px; object-fit: contain; margin: -6px 0 -3px; opacity: .88; filter: drop-shadow(0 7px 13px rgba(244,166,91,.15)); animation: genie-float 6.8s ease-in-out infinite; }
 
 .order-result-card { overflow: hidden; }
+.order-source-tag { color: #f3b477; border: 1px solid rgba(243,180,119,.24); border-radius: 4px; padding: 2px 5px; font: 8px var(--mono); letter-spacing: .06em; }
+.order-fulfillment-note { margin: 7px 0; color: #8fa0b3; font: 9px/1.45 var(--mono); }
 .order-journey { --route-progress: 0%; margin-top: 10px; border: 1px solid rgba(37,52,73,.72); border-radius: 6px; padding: 8px; background: linear-gradient(135deg, rgba(244,166,91,.045), rgba(16,22,36,.5)); }
 .order-journey-art { height: clamp(90px, 15vw, 145px); display: grid; place-items: center; overflow: hidden; border-radius: 4px; background: radial-gradient(ellipse at 50% 75%, rgba(244,166,91,.08), transparent 70%); }
 .order-journey-art img { width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 7px 14px rgba(229,145,68,.12)); }
