@@ -35,6 +35,14 @@ The evaluator accepts the exact required request shape. Its city must match one 
 
 The preview response uses `fulfillment_mode=SIMULATED` and `payment_mode=NOT_CHARGED`. No payment or partner order is made.
 
+## Optional Swiggy browse preview
+
+The Swiggy routes require an authenticated Twiggy session and are disabled by default. If locally enabled, they use the current user's Swiggy OAuth token only. `POST /api/swiggy/connect` starts dynamic-client OAuth 2.1 PKCE and returns an authorization URL. `GET /api/swiggy/callback` consumes the short-lived single-use state and stores encrypted per-user tokens. `POST /api/swiggy/disconnect` revokes that Swiggy session when reachable and deletes local tokens.
+
+`GET /api/swiggy/addresses?page=1` returns the user's saved addresses. `POST /api/swiggy/restaurants/search` accepts `address_id`, `query`, and an optional `offset`. `POST /api/swiggy/menu` accepts `address_id`, `restaurant_id`, and optional category page parameters. `POST /api/swiggy/menu/search` accepts `address_id`, `query`, optional `restaurant_id`, `veg_only`, and offset. The backend only forwards these to the read-only Swiggy Food MCP allowlist. It has no Swiggy cart, payment, or order placement route.
+
+Production additionally requires explicit server configuration for Swiggy access approval, exact callback allowlisting, and data-processing approval. A local preview does not mean production access or an external order is available.
+
 ## Other application routes
 
 `POST /api/chat` accepts `message`, optional `session_id` and optional `language` (`en` or `hinglish`) and responds as an SSE stream with `trace`, `token` and `done` events.

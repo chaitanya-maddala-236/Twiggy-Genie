@@ -39,6 +39,7 @@ from .mcp_server import mcp, mcp_app, mcp_user_id
 from .seed import initialize_catalog
 from .security import create_user, issue_token, resolve_token, token_digest, verify_password
 from .rate_limit import RateLimitExceeded, consume as consume_rate_limit
+from . import swiggy_connector
 
 
 WEB_DIR = ROOT / "web"
@@ -121,6 +122,27 @@ class GroupCreateRequest(BaseModel):
 
 class GroupJoinRequest(BaseModel):
     pass
+
+
+class SwiggyRestaurantSearchRequest(BaseModel):
+    address_id: str = Field(min_length=1, max_length=160)
+    query: str = Field(min_length=1, max_length=200)
+    offset: int = Field(default=0, ge=0, le=10000)
+
+
+class SwiggyMenuRequest(BaseModel):
+    address_id: str = Field(min_length=1, max_length=160)
+    restaurant_id: str = Field(min_length=1, max_length=160)
+    page: int = Field(default=1, ge=1, le=1000)
+    page_size: int = Field(default=5, ge=1, le=8)
+
+
+class SwiggyMenuSearchRequest(BaseModel):
+    address_id: str = Field(min_length=1, max_length=160)
+    query: str = Field(min_length=1, max_length=200)
+    restaurant_id: str | None = Field(default=None, max_length=160)
+    veg_only: bool = False
+    offset: int = Field(default=0, ge=0, le=10000)
 
 
 class GroupItemRequest(BaseModel):
@@ -263,6 +285,11 @@ async def commerce_error_handler(_: Request, exc: commerce.CommerceError):
     return Response(content=json.dumps({"error": {"code": exc.code, "message": exc.message}}), status_code=exc.status_code, media_type="application/json")
 
 
+@app.exception_handler(swiggy_connector.SwiggyConnectorError)
+async def swiggy_error_handler(_: Request, exc: swiggy_connector.SwiggyConnectorError):
+    return Response(content=json.dumps({"error": {"code": exc.code, "message": str(exc)}}), status_code=exc.status_code, media_type="application/json")
+
+
 @app.get("/health")
 def health():
     return {"status": "ok", "service": "twiggy-genie"}
@@ -346,6 +373,72 @@ def logout(response: Response, request: Request, user: Annotated[User, Depends(c
 @app.get("/api/profile")
 def read_profile(user: Annotated[User, Depends(current_user)]):
     return commerce.profile_view(user)
+
+
+@app.get("/api/swiggy/status")
+def swiggy_status(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return swiggy_connector.status_payload(db, user.id)
+
+
+@app.post("/api/swiggy/connect")
+def swiggy_connect(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return {"authorization_url": swiggy_connector.begin_authorization(db, user.id)}
+
+
+@app.get("/api/swiggy/callback")
+def swiggy_callback(code: str | None = None, state: str | None = None, error: str | None = None):
+    from fastapi.responses import RedirectResponse
+
+    if error or not code or not state:
+        return RedirectResponse(url="/?swiggy=cancelled", status_code=303)
+    with SessionLocal() as db:
+        swiggy_connector.complete_authorization(db, code, state)
+    return RedirectResponse(url="/?swiggy=connected", status_code=303)
+
+
+@app.post("/api/swiggy/disconnect")
+def swiggy_disconnect(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    swiggy_connector.disconnect(db, user.id)
+    return {"connected": False, "message": "Swiggy was disconnected from this Twiggy account."}
+
+
+@app.get("/api/swiggy/tools")
+def swiggy_tools(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return {"tools": swiggy_connector.list_read_only_tools(db, user.id)}
+
+
+@app.get("/api/swiggy/addresses")
+def swiggy_addresses(user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)], page: int = Query(default=1, ge=1, le=1000)):
+    return swiggy_connector.call_read_only_tool(db, user.id, "get_addresses", {"page": page, "pageSize": 10})
+
+
+@app.post("/api/swiggy/restaurants/search")
+def swiggy_search_restaurants(payload: SwiggyRestaurantSearchRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return swiggy_connector.call_read_only_tool(db, user.id, "search_restaurants", {
+        "addressId": payload.address_id,
+        "query": payload.query,
+        "offset": payload.offset,
+    })
+
+
+@app.post("/api/swiggy/menu")
+def swiggy_restaurant_menu(payload: SwiggyMenuRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    return swiggy_connector.call_read_only_tool(db, user.id, "get_restaurant_menu", {
+        "addressId": payload.address_id,
+        "restaurantId": payload.restaurant_id,
+        "page": payload.page,
+        "pageSize": payload.page_size,
+    })
+
+
+@app.post("/api/swiggy/menu/search")
+def swiggy_search_menu(payload: SwiggyMenuSearchRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    arguments: dict[str, Any] = {"addressId": payload.address_id, "query": payload.query, "offset": payload.offset}
+    if payload.restaurant_id:
+        arguments["restaurantIdOfAddedItem"] = payload.restaurant_id
+    if payload.veg_only:
+        arguments["vegFilter"] = 1
+    return swiggy_connector.call_read_only_tool(db, user.id, "search_menu", arguments)
 
 
 @app.patch("/api/profile")

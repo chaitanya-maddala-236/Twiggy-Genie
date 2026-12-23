@@ -39,6 +39,9 @@ flowchart LR
     MCP --> Domain
     API --> Domain
     Domain --> DB[(SQLite local or Neon PostgreSQL production)]
+    Browser --> SwiggyRoutes[Optional read-only Swiggy routes]
+    SwiggyRoutes --> SwiggyMCP[Swiggy Food MCP]
+    SwiggyRoutes --> DB
     Worker[Order lifecycle worker] --> DB
     API --> Events[Order event stream]
     Events --> Browser
@@ -52,6 +55,7 @@ flowchart LR
 - **Commerce domain** owns profile data, restaurant/menu queries, carts, previews, orders, cancellation, authorization, and safety guards.
 - **Database** is the source of truth for users, catalogue, carts, confirmations, orders, group orders, and order events.
 - **Order lifecycle worker** advances accepted orders through the simulator and records each transition once.
+- **Optional Swiggy browse connector** uses per-user OAuth 2.1 PKCE and encrypted token storage to list Swiggy addresses, search open restaurants, and read menus. The browser calls dedicated routes. Remote content stays outside the Genie agent, local carts, and local order simulator. The connector is disabled by default and production-gated. It does not place Swiggy orders.
 
 Use stateless Streamable HTTP for the MCP server initially because cart and order state already lives in PostgreSQL. Add session state only if a later MCP feature needs resumability or server-to-client notifications.
 
@@ -126,6 +130,8 @@ Keep the original restaurant and dish identifiers during import. Dataset descrip
 | `orders` | UUID, public order ID, user ID, restaurant ID, total snapshot, ETA, status, unique confirmation digest, created time |
 | `order_items` | Order ID, dish ID, quantity, unit-price snapshot, dish-name snapshot |
 | `order_status_events` | Order ID, status, event time, unique transition key |
+| `swiggy_connections` | Twiggy user ID, Swiggy dynamic client ID, encrypted access/refresh tokens, expiry |
+| `swiggy_oauth_attempts` | Hashed single-use OAuth state, user ID, encrypted PKCE verifier, exact callback URI, expiry |
 
 Use foreign keys and indexes for user ownership, restaurant lookup, dish lookup, and order tracking. The implementation stores money as integer rupees, matching the supplied dataset and API output.
 
@@ -186,6 +192,14 @@ The implemented workflow follows these stages in one stateful conversation handl
 9. Tracking uses `track_order` and safe user-visible status updates.
 
 The UI may show which tools ran and their status. It must not expose hidden prompts, private reasoning, raw tokens, or secret fields.
+
+## 8.1 Optional Swiggy Food MCP browse path
+
+Swiggy's delegated OAuth flow belongs to the backend. Twiggy creates a dynamic public client, generates a PKCE pair and single-use state, and associates that state with the authenticated Twiggy user. The callback consumes state before exchanging the authorization code. Access and refresh tokens are AES-GCM encrypted at rest using `SWIGGY_TOKEN_ENCRYPTION_KEY`; each record is scoped to one Twiggy user. Expired or rejected sessions are refreshed once and retried, with provider errors surfaced as errors.
+
+Only the four address/discovery/menu tools are allowlisted. The profile UI lets the user select an address, browse restaurant search results, and inspect menu categories. Multiple saved addresses require an explicit choice. The route layer does not expose arbitrary Swiggy tool calls. Restaurant data is rendered as text, not inserted into an agent prompt. Remote Swiggy menu metadata does not guarantee allergen safety, so it cannot be added to the safety-checked local cart.
+
+`SWIGGY_INTEGRATION_ENABLED` is false by default. In production, the backend additionally requires explicit flags for partner access approval, exact callback allowlisting, and data-processing approval, plus a valid HTTPS callback. These flags are operator gates and must only be enabled after Swiggy's platform review and applicable data-compliance steps. See [Provider integration readiness](PROVIDER_INTEGRATION.md).
 
 ## 9. REST and event surface
 

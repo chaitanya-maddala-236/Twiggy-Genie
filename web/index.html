@@ -174,6 +174,25 @@
         <p class="form-hint">Your street address is used for delivery. Optional device coordinates improve ETA estimates and are sent only to Twiggy's backend.</p>
         <button class="preview-button" type="submit"><span>Save preferences</span><span>↗</span></button>
       </form>
+      <section class="swiggy-connection" aria-labelledby="swiggy-title">
+        <div class="eyebrow"><span class="eyebrow-line"></span> SWIGGY FOOD MCP · BROWSE PREVIEW</div>
+        <h3 id="swiggy-title">Swiggy Food MCP</h3>
+        <p id="swiggy-status" role="status" aria-live="polite">Checking Swiggy connection availability…</p>
+        <div class="swiggy-actions">
+          <button class="demo-button" id="swiggy-connect" type="button" hidden>Connect Swiggy <span>↗</span></button>
+          <button class="clear-button" id="swiggy-disconnect" type="button" hidden>Disconnect Swiggy</button>
+        </div>
+          <p class="form-hint">Development preview supports account connection, address selection, restaurant search, and menu browsing. Swiggy checkout is unavailable here. Menu results may omit allergen details, so verify restrictions with Swiggy before ordering. Your Swiggy account remains separate from Twiggy preferences.</p>
+        <div id="swiggy-browser" class="swiggy-browser" hidden>
+          <label for="swiggy-address">Swiggy delivery address</label>
+          <select id="swiggy-address" aria-label="Swiggy delivery address"></select>
+            <button class="clear-button" id="swiggy-address-more" type="button" hidden>Load more saved addresses</button>
+          <label for="swiggy-query">Search Swiggy restaurants or cuisine</label>
+          <div class="swiggy-search-row"><input id="swiggy-query" maxlength="200" placeholder="Biryani, dosa, pizza…" /><button id="swiggy-search" type="button">Search</button></div>
+          <div id="swiggy-results" class="swiggy-results" role="region" aria-label="Swiggy search results" aria-live="polite"></div>
+          <div id="swiggy-menu" class="swiggy-menu" role="region" aria-label="Swiggy restaurant menu" aria-live="polite"></div>
+        </div>
+      </section>
       <button class="demo-button" id="edit-profile-button" type="button">Edit preferences <span>↗</span></button>
       <button class="clear-button signout-button" id="signout-button" type="button">Sign out</button>
     </section>

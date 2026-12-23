@@ -12,6 +12,7 @@ const state = {
   modalReturnFocus: null,
   signupCoordinates: null,
   pendingProfileCoordinates: null,
+  swiggyAddressPage: 1,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -1025,7 +1026,165 @@ function showProfileModal() {
     const right = document.createElement("span"); right.textContent = value;
     row.append(left, right); host.append(row);
   }
+  refreshSwiggyStatus();
   showModal("profile-modal");
+}
+
+function swiggyPayload(result) {
+  if (result?.success === false) throw new Error(result.error?.message || "Swiggy request failed.");
+  return result?.data && typeof result.data === "object" ? result.data : result;
+}
+
+async function refreshSwiggyStatus() {
+  const status = $("swiggy-status");
+  if (!status || !state.profile) return;
+  status.textContent = "Checking Swiggy connection availability…";
+  $("swiggy-connect").hidden = true;
+  $("swiggy-disconnect").hidden = true;
+  $("swiggy-browser").hidden = true;
+  try {
+    const result = await api("/api/swiggy/status");
+    status.textContent = result.message;
+    $("swiggy-connect").hidden = !result.available || result.connected;
+    $("swiggy-disconnect").hidden = !result.connected;
+    if (result.connected) {
+      $("swiggy-browser").hidden = false;
+      await loadSwiggyAddresses();
+    }
+  } catch (error) {
+    status.textContent = `Swiggy status unavailable. ${error.message}`;
+  }
+}
+
+async function loadSwiggyAddresses(append = false) {
+  const select = $("swiggy-address");
+  const results = $("swiggy-results");
+  const menu = $("swiggy-menu");
+  if (!append) {
+    state.swiggyAddressPage = 1;
+    select.replaceChildren(new Option("Loading saved Swiggy addresses…", ""));
+  }
+  results.replaceChildren();
+  menu.replaceChildren();
+  try {
+    const response = await api(`/api/swiggy/addresses?page=${state.swiggyAddressPage}`);
+    const data = swiggyPayload(response);
+    const addresses = data.addresses || [];
+    const resolution = data.resolution || {};
+    const pagination = data.pagination || {};
+    const knownTotal = Number(pagination.total ?? addresses.length);
+    const selectedId = select.value;
+    const options = append ? [...select.options] : [];
+    if (!append && knownTotal !== 1) options.push(new Option(addresses.length ? "Choose a delivery address" : "No saved Swiggy addresses", ""));
+    for (const address of addresses) {
+      if (options.some((option) => option.value === address.id)) continue;
+      const label = [address.addressCategory || address.addressTag, address.addressLine].filter(Boolean).join(" · ") || "Saved address";
+      options.push(new Option(label, address.id));
+    }
+    select.replaceChildren(...options);
+    if (selectedId && [...select.options].some((option) => option.value === selectedId)) select.value = selectedId;
+    else if (!append && knownTotal === 1 && addresses.length === 1) select.value = addresses[0].id;
+    else if (!append && (resolution.resolutionSource === "explicit_user_address" || resolution.resolutionSource === "user_selected_address")) select.value = resolution.defaultAddressId || "";
+    else if (!append) select.value = "";
+    $("swiggy-address-more").hidden = !pagination.hasMore;
+    if (!knownTotal) {
+      results.textContent = "Add a delivery address to your Swiggy account, then reconnect or refresh this panel.";
+    } else if (knownTotal > 1 && !select.value) {
+      results.textContent = "Choose a saved address before searching. Swiggy marked its first result as a suggestion, so Genie is waiting for your choice.";
+    }
+  } catch (error) {
+    select.replaceChildren(new Option("Unable to load Swiggy addresses", ""));
+    results.textContent = error.message;
+  }
+}
+
+async function searchSwiggyRestaurants() {
+  const addressId = $("swiggy-address").value;
+  const query = $("swiggy-query").value.trim();
+  const results = $("swiggy-results");
+  const menu = $("swiggy-menu");
+  menu.replaceChildren();
+  if (!addressId) { results.textContent = "Choose a Swiggy delivery address first."; return; }
+  if (!query) { results.textContent = "Enter a restaurant, dish, or cuisine to search."; return; }
+  results.textContent = "Searching Swiggy restaurants…";
+  try {
+    const response = await api("/api/swiggy/restaurants/search", { method: "POST", body: JSON.stringify({ address_id: addressId, query }) });
+    const data = swiggyPayload(response);
+    const restaurants = data.restaurants || [];
+    results.replaceChildren();
+    if (!restaurants.length) { results.textContent = "No restaurants were returned for this query."; return; }
+    for (const restaurant of restaurants) {
+      const row = document.createElement("article");
+      row.className = "swiggy-result";
+      const name = document.createElement("strong");
+      name.textContent = restaurant.name || "Swiggy restaurant";
+      const details = document.createElement("small");
+      const status = restaurant.availabilityStatus || "STATUS UNKNOWN";
+      details.textContent = [status, restaurant.areaName, restaurant.distanceKm != null ? `${restaurant.distanceKm} km` : "", restaurant.deliveryTimeMinutes != null ? `${restaurant.deliveryTimeMinutes} min` : "", restaurant.avgRating != null ? `★ ${restaurant.avgRating}` : ""].filter(Boolean).join(" · ");
+      row.append(name, details);
+      if (restaurant.id && status.toUpperCase() === "OPEN") {
+        const browse = document.createElement("button");
+        browse.type = "button";
+        browse.textContent = "Browse menu";
+        browse.setAttribute("aria-label", `Browse ${restaurant.name || "restaurant"} menu`);
+        browse.addEventListener("click", () => loadSwiggyMenu(restaurant.id, restaurant.name || "restaurant"));
+        row.append(browse);
+      }
+      results.append(row);
+    }
+  } catch (error) { results.textContent = error.message; }
+}
+
+async function loadSwiggyMenu(restaurantId, restaurantName) {
+  const menu = $("swiggy-menu");
+  const addressId = $("swiggy-address").value;
+  menu.textContent = `Loading ${restaurantName} menu…`;
+  try {
+    const response = await api("/api/swiggy/menu", { method: "POST", body: JSON.stringify({ address_id: addressId, restaurant_id: restaurantId }) });
+    const data = swiggyPayload(response);
+    menu.replaceChildren();
+    const title = document.createElement("strong");
+    title.textContent = `${data.restaurant?.name || restaurantName} · menu preview`;
+    menu.append(title);
+    for (const category of data.categories || []) {
+      const group = document.createElement("article");
+      group.className = "swiggy-result";
+      const heading = document.createElement("strong");
+      heading.textContent = category.title || "Menu";
+      group.append(heading);
+      const items = category.items || (category.subcategories || []).flatMap((sub) => sub.items || []);
+      for (const item of items.slice(0, 10)) {
+        const line = document.createElement("small");
+        line.textContent = `${item.name || "Menu item"}${item.price != null ? ` · ${money(item.price)}` : ""}${item.isVeg === true ? " · Veg" : item.isVeg === false ? " · Non-veg" : " · Diet data unavailable"}${item.inStock === 0 || item.inStock === false ? " · Out of stock" : ""}`;
+        group.append(line);
+      }
+      menu.append(group);
+    }
+    if (!(data.categories || []).length) menu.append(document.createTextNode("No menu categories were returned."));
+  } catch (error) { menu.textContent = error.message; }
+}
+
+async function connectSwiggy() {
+  const button = $("swiggy-connect");
+  button.disabled = true;
+  try {
+    const result = await api("/api/swiggy/connect", { method: "POST" });
+    location.assign(result.authorization_url);
+  } catch (error) {
+    $("swiggy-status").textContent = error.message;
+    button.disabled = false;
+  }
+}
+
+async function disconnectSwiggy() {
+  const button = $("swiggy-disconnect");
+  button.disabled = true;
+  try {
+    await api("/api/swiggy/disconnect", { method: "POST" });
+    await refreshSwiggyStatus();
+    toast("Swiggy disconnected");
+  } catch (error) { $("swiggy-status").textContent = error.message; }
+  finally { button.disabled = false; }
 }
 
 async function editProfile() {
@@ -1155,6 +1314,12 @@ $("auth-form").addEventListener("submit", submitAuth);
 $("demo-button").addEventListener("click", launchDemo);
 $("signout-button").addEventListener("click", async () => { try { await api("/api/auth/logout", { method: "POST" }); } catch {} state.token = null; sessionStorage.removeItem("tg_token"); sessionStorage.removeItem("tg_session_id"); closeModal($("profile-modal")); closeModal($("auth-modal")); $("message-list").replaceChildren(); $("welcome-block").hidden = false; setJourneyStage("craving"); showGuestLanding(); });
 $("edit-profile-button").addEventListener("click", editProfile);
+$("swiggy-connect").addEventListener("click", connectSwiggy);
+$("swiggy-disconnect").addEventListener("click", disconnectSwiggy);
+$("swiggy-search").addEventListener("click", searchSwiggyRestaurants);
+$("swiggy-address-more").addEventListener("click", () => { state.swiggyAddressPage += 1; loadSwiggyAddresses(true); });
+$("swiggy-query").addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); searchSwiggyRestaurants(); } });
+$("swiggy-address").addEventListener("change", () => { $("swiggy-results").replaceChildren(); $("swiggy-menu").replaceChildren(); });
 $("profile-use-location").addEventListener("click", () => requestDeviceLocation("profile-location-status", "profile"));
 $("profile-edit-form").addEventListener("submit", submitProfileEdit);
 $("chat-form").addEventListener("submit", (event) => { event.preventDefault(); sendChat($("chat-input").value); });
@@ -1211,4 +1376,13 @@ $("group-checkout").addEventListener("click", checkoutGroup);
 $("group-copy").addEventListener("click", async () => { if (!state.currentGroup) return; const url = `${location.origin}/?group=${encodeURIComponent(state.currentGroup.share_code)}`; try { await navigator.clipboard.writeText(url); toast("Group link copied"); } catch { prompt("Copy this group link", url); } });
 
 setJourneyStage("craving");
-loadProfile().then((ok) => { if (ok) tryJoinDeepLink(); else showGuestLanding(); });
+loadProfile().then((ok) => {
+  if (!ok) { showGuestLanding(); return; }
+  tryJoinDeepLink();
+  const swiggyResult = new URLSearchParams(location.search).get("swiggy");
+  if (swiggyResult) {
+    history.replaceState(null, "", location.pathname);
+    showProfileModal();
+    toast(swiggyResult === "connected" ? "Swiggy account connected" : "Swiggy connection was cancelled");
+  }
+});

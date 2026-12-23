@@ -31,7 +31,23 @@ Illustrations in `web/assets/` share a cream-and-saffron Genie style. Available 
 
 The Speech Manager uses browser Web Speech APIs. It ranks installed hi-IN and en-IN voices and names commonly associated with female voices, with a voice picker. Browser voice catalogs vary, so the requested voice cannot be guaranteed on every device. Recognition and speech synthesis depend on browser support, and microphone input also needs user permission. If a browser lacks either API, the composer explains which capability is unavailable while typed chat remains available. Groq is instructed to reply in English, Hindi, or Hinglish. Hinglish and some common Devanagari food, diet, budget, meal-time, quantity, and confirmation phrases are normalized. Local deterministic replies remain English-first.
 
-Food discovery is grounded in the supplied local catalog of 120 restaurants and 3,000 menu entries across six cities and eight cuisine groups. Meal-time scoring covers common Indian breakfast, lunch and dinner dishes. A particular dish still has to exist on an open restaurant menu in the selected city and satisfy the user's diet, allergen, budget and ETA limits. Missing inventory is surfaced as unavailable rather than fabricated. `TwiggyLocalProvider` is the functional default. Its estimate uses restaurant coordinates and optional customer coordinates. The sign-up and Preferences screens can request device coordinates only after the user presses the location button and accepts the browser prompt. Without coordinates, ETA uses the selected city center. `SwiggyProvider` and `ZomatoProvider` are fail-closed extension points and do not call speculative endpoints. No live partner inventory, pricing, orders or delivery data are claimed. See [Provider integration readiness](PROVIDER_INTEGRATION.md) for the adapter boundaries and access conditions.
+Food discovery is grounded in the supplied local catalog of 120 restaurants and 3,000 menu entries across six cities and eight cuisine groups. Meal-time scoring covers common Indian breakfast, lunch and dinner dishes. A particular dish still has to exist on an open restaurant menu in the selected city and satisfy the user's diet, allergen, budget and ETA limits. Missing inventory is surfaced as unavailable rather than fabricated. `TwiggyLocalProvider` is the functional default. Its estimate uses restaurant coordinates and optional customer coordinates. The sign-up and Preferences screens can request device coordinates only after the user presses the location button and accepts the browser prompt. Without coordinates, ETA uses the selected city center. `SwiggyProvider` and `ZomatoProvider` are fail-closed commerce extension points and do not call speculative order endpoints. A separate optional Swiggy Food MCP connector is described below. No production partner inventory, pricing, orders or delivery synchronization is claimed. See [Provider integration readiness](PROVIDER_INTEGRATION.md) for adapter boundaries and access conditions.
+
+## Swiggy Food MCP browse preview
+
+The profile dialog has an optional OAuth 2.1 PKCE connection to Swiggy Food MCP for restaurant and menu browsing. This preview is disabled by default. In development, Swiggy uses dynamic client registration, then the end user signs in and consents directly with Swiggy. Twiggy stores the scoped per-user tokens encrypted with AES-GCM. The connection can list saved addresses, search restaurants, and retrieve menu pages. It requires the user to choose among multiple saved addresses before a search.
+
+The integration is intentionally read-only. Swiggy menus may include `isVeg`, but do not provide complete allergen data. Remote menu results are not sent to the LLM or copied into Twiggy's local cart. Swiggy cart updates, payment, and order placement remain disabled. Local Twiggy ordering continues to use the seeded catalog and simulated fulfillment.
+
+To test the browse connection locally, set these values in your untracked `.env` file after copying `.env.example`:
+
+```dotenv
+SWIGGY_INTEGRATION_ENABLED=true
+SWIGGY_REDIRECT_URI=http://localhost:8000/api/swiggy/callback
+SWIGGY_TOKEN_ENCRYPTION_KEY=<URL-safe-base64-encoded-32-random-bytes>
+```
+
+Generate a local encryption key with `python -c "import base64,secrets;print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"`. Never commit a real key or OAuth token. On deployment, the integration remains unavailable unless production partner access, the exact HTTPS callback allowlist, and data-processing approval are all explicitly configured. Swiggy documents a platform-operator onboarding process and delegated per-user OAuth. If Swiggy-originated data is processed outside India, its data-compliance requirements also call for a DPA. See the [Swiggy delegated-auth guide](https://mcp.swiggy.com/builders/docs/start/enterprise/delegated-auth/), [platform-operator onboarding](https://mcp.swiggy.com/builders/docs/start/enterprise/), and [data and compliance rules](https://mcp.swiggy.com/builders/docs/operate/data-and-compliance/).
 
 ## Run locally
 
@@ -82,7 +98,7 @@ Production app: [https://twiggy-genie-pi.vercel.app/](https://twiggy-genie-pi.ve
 
 Vercel runs the FastAPI app as a serverless function. Connect a managed PostgreSQL database before using signup, carts, or orders. Set its pooled connection string as `DATABASE_URL_POOLED` when the provider supplies one. The app falls back to `DATABASE_URL` for providers with a single connection string. Startup creates missing tables, applies the in-repo order-idempotency and active-cart uniqueness migrations, then initializes the bundled catalog while holding a PostgreSQL advisory lock. If an existing database contains multiple active carts for a user, startup fails with a specific error rather than discarding cart data. This migration hook is not a replacement for a full migration history and rollback framework. The Vercel configuration includes the web assets and catalog data in the function bundle.
 
-The local app.worker process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. The default COMMERCE_PROVIDER=twiggy_local uses the local order simulator, and order responses say fulfillment_mode: SIMULATED. Live Swiggy or Zomato menus, checkout, delivery dispatch and provider tracking require authorized partner access. Database-backed rate limits are shared across Vercel instances. A scheduled GitHub Actions uptime workflow checks /health and /ready every 15 minutes. Separate opt-in workflows define daily encrypted backup, rate-limit cleanup, and failure notifications. They remain disabled until their repository variables and secrets are configured. Backup artifacts use 35-day GitHub Actions retention, but an independent storage provider is not configured. See [Backup and recovery](BACKUP_AND_RECOVERY.md) and [Monitoring runbook](MONITORING_RUNBOOK.md).
+The local app.worker process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. The default `COMMERCE_PROVIDER=twiggy_local` uses the local order simulator, and order responses say `fulfillment_mode: SIMULATED`. A dev-only Swiggy Food MCP browse preview is available behind separate disabled-by-default configuration. Production Swiggy access, menu synchronization, checkout, delivery dispatch and provider tracking require authorized onboarding and remain unavailable here. Database-backed rate limits are shared across Vercel instances. A scheduled GitHub Actions uptime workflow checks `/health` and `/ready` every 15 minutes. Separate opt-in workflows define daily encrypted backup, rate-limit cleanup, and failure notifications. They remain disabled until their repository variables and secrets are configured. Backup artifacts use 35-day GitHub Actions retention, but an independent storage provider is not configured. See [Backup and recovery](BACKUP_AND_RECOVERY.md) and [Monitoring runbook](MONITORING_RUNBOOK.md).
 
 ## MCP setup
 
@@ -108,6 +124,7 @@ The evaluation-token endpoint exists for local and automated testing and is prot
 
 ```powershell
 python -m pytest -q
+python -m pytest -q tests/test_swiggy_connector.py
 node --check web/app.js
 node --check web/speech-manager.js
 node --test tests/speech-manager.test.cjs
@@ -117,7 +134,7 @@ python -m app.evaluation --limit 40 --out reports/evaluation.json
 
 Latest deterministic local run, 2026-12-23
 
-Latest verification: 76 Python tests passed, 2 PostgreSQL-only tests skipped on this SQLite workspace, and 4 Node Speech Manager tests passed. CI runs the PostgreSQL concurrency and encrypted restore checks against its disposable PostgreSQL service.
+Latest verification: 87 Python tests passed, 2 PostgreSQL-only tests skipped on this SQLite workspace, and 4 Node Speech Manager tests passed. Swiggy OAuth, fail-closed production gates, read-only tool allowlisting, token encryption, refresh, and disconnect are covered with mocked upstream responses. CI runs the PostgreSQL concurrency and encrypted restore checks against its disposable PostgreSQL service.
 
 | Metric | Result |
 |---|---:|
@@ -158,6 +175,9 @@ PostgreSQL concurrency tests run against disposable CI Postgres. A staging-only 
 | `POST /api/orders/preview`, `POST /api/orders` | Confirmation-gated checkout |
 | `GET /api/orders`, `GET /api/orders/{id}`, `POST /api/orders/{id}/cancel` | History and order management |
 | `GET /api/events/orders` | Order updates over SSE |
+| `GET /api/swiggy/status`, `POST /api/swiggy/connect` | Optional gated Swiggy connection and OAuth start |
+| `GET /api/swiggy/callback`, `POST /api/swiggy/disconnect` | PKCE callback and user-scoped token revocation |
+| `/api/swiggy/addresses`, `/api/swiggy/restaurants/search`, `/api/swiggy/menu` | Optional authenticated browse preview |
 | `/api/groups/{share_code}` | Shared group order flow |
 | `/mcp` | Authenticated Streamable HTTP MCP transport |
 
@@ -197,6 +217,6 @@ The development hierarchy is a planning and review model. It is distinct from th
 - The production app is deployed at [twiggy-genie-pi.vercel.app](https://twiggy-genie-pi.vercel.app/), backed by managed Neon PostgreSQL. The public MCP endpoint is [https://twiggy-genie-pi.vercel.app/mcp](https://twiggy-genie-pi.vercel.app/mcp). Health and database readiness checks are available at `/health` and `/ready`.
 - `Dockerfile` and `docker-compose.yml` provide a reproducible local stack. Runtime databases and `.env` files are excluded by `.gitignore`.
 - Published to the public repository the user specified at [chaitanya-maddala-236/Twiggy-Genie](https://github.com/chaitanya-maddala-236/Twiggy-Genie) on `main`.
-- SQLAlchemy creates missing schema on startup and additive migrations maintain order idempotency and one active cart per user. PostgreSQL concurrency and encrypted backup/restore are tested in CI. The repo includes shared request limits, request logs and scheduled uptime, backup, cleanup, and alert workflows. The backup/cleanup/alert workflows remain disabled until operators configure their variables and secrets. An independent storage provider, WAF rules, Alembic migration history, deployment rollback automation, and Neon staging stress evidence remain open. Order fulfillment is simulated. Live Swiggy or Zomato menu, checkout, dispatch, and tracking integrations need partner API access.
+- SQLAlchemy creates missing schema on startup and additive migrations maintain order idempotency and one active cart per user. PostgreSQL concurrency and encrypted backup/restore are tested in CI. The repo includes shared request limits, request logs and scheduled uptime, backup, cleanup, and alert workflows. The backup/cleanup/alert workflows remain disabled until operators configure their variables and secrets. An independent storage provider, WAF rules, Alembic migration history, deployment rollback automation, and Neon staging stress evidence remain open. Twiggy order fulfillment is simulated. The optional Swiggy browse preview is development-only. Production partner-backed data synchronization and order fulfillment require Swiggy/Zomato authorization.
 - Weather suggestions use Open-Meteo when reachable and fall back cleanly when unavailable. The location is the user's city center unless profile coordinates are provided.
 - Web Speech support depends on browser support and permissions. Voice controls do not grant permission automatically.
