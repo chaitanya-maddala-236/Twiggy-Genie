@@ -1,26 +1,41 @@
-# Final gap analysis
+# Final production-readiness gap register
 
-This status distinguishes implemented work from access-dependent work. Evidence is repository code, automated tests, a focused browser audit, or the hosted checks identified below. Twiggy Genie uses its own seeded commerce backend and simulated fulfillment. It does not claim live Swiggy/Zomato inventory, ordering, payment, courier dispatch, or delivery synchronization.
+This register separates working features from operational work that still needs credentials, recipients, or a verified staging branch. It does not call the project fully production-ready without those proofs. Twiggy Genie uses the seeded local commerce provider and simulated fulfillment. It does not claim live Swiggy/Zomato inventory, checkout, payment, courier dispatch, or delivery synchronization.
 
-| Area | Status now | Evidence | Remaining gap |
+## Status summary
+
+| Category | Status | Evidence | Remaining limitation |
 | --- | --- | --- | --- |
-| Auth, profile, and test-token contract | Implemented | Existing auth/API tests and evaluator endpoint contract | Add external penetration review and abuse monitoring |
-| Commerce, catalog, and ETA | Implemented with local data assumptions | Dataset seed and commerce tests cover 120 restaurants, 3,000 dishes, filters, menus, availability, and estimated travel time | No live address geocoding, taxes, fees, discounts, inventory, or pricing feed |
-| Carts and order lifecycle | Implemented as simulation | Cart/order API and lifecycle tests. Orders identify simulated fulfillment | Real restaurant acceptance, payment, courier dispatch, and fulfillment require an authorized provider |
-| MCP contract and authentication | Implemented | Eight typed tools, per-user bearer authentication, preview-bound confirmation, MCP protocol tests and client smoke script | Repeat hosted MCP-client smoke tests during release verification |
-| Genie agent and guardrails | Implemented with local deterministic mode and optional Groq | Multi-turn and tool tests, server-side diet/allergen/budget checks, confirmation gate, injected-catalog tests | Broader adversarial benchmark and production traffic review |
-| Groq configuration | Implemented | Server-only environment configuration, provider error paths, and tool-calling workflow tests | Live provider operation depends on a valid private Groq key and an available configured model. Never add the key to Git |
-| Rate limits | Implemented | Shared database-backed limits cover signup, login, evaluator-token route, authenticated API, chat, and MCP; 429 behavior tested | Tune limits from real traffic and add abuse alerting. Current identity uses forwarded client IP in Vercel and authenticated user IDs for private routes |
-| Request/security telemetry | Implemented baseline | Request IDs, route/status/latency logs, response security headers, and tests | Configure retention, dashboards, external paging, and privacy review in the hosting environment |
-| Concurrent active carts | Implemented with safe migration | Partial unique database index and conflict recovery. PostgreSQL CI job tests concurrent creation | Production database concurrency stress testing has not been run against Neon. Existing duplicate active carts cause migration to stop for operator cleanup rather than deleting data |
-| Backups and restores | Scripts and CI verification implemented | SQLite online backup and restore/checksum tested locally. PostgreSQL CI backs up and restores into a disposable database | Configure scheduled encrypted offsite storage, retention, access control, and a recovery owner. No backup artifact is stored in GitHub |
-| Uptime checks | Implemented baseline | GitHub Actions checks `/health` and `/ready` every 15 minutes | External notification recipients and an independent monitoring service are not configured |
-| Data cleanup | Implemented command | `python -m app.maintenance` prunes expired rate-limit buckets | Schedule it in the hosting environment if table volume requires it |
-| Accessibility | Focused audit complete | Automated markup/contrast checks and manual desktop/mobile keyboard and layout audit in `ACCESSIBILITY_AUDIT.md` | Screen-reader, zoom, reduced-motion, high-contrast, and additional-browser review remain |
-| Evals | Implemented | Reproducible supplied-intent runner with task success, constraint violations, tool calls, latency, and cost fields | Groq spend is not measured from provider billing/token accounting. Re-run and attach fresh results to each release |
-| Swiggy/Zomato partner providers | Future integration | Provider abstraction and local provider are implemented. Docs state partner access boundary | Partner credentials, approval, API contracts, certification, and authorized test environment are required before implementing or claiming a live adapter |
-| Payments and physical delivery | Future integration | Orders remain explicitly simulated and no-charge | Requires an authorized payment provider and fulfillment partner, along with reconciliation and support operations |
+| Core commerce and MCP product | Implemented and previously deployed | Existing auth, API, MCP, ordering and lifecycle tests; deployment is at https://twiggy-genie-pi.vercel.app/ | Re-run hosted checks after the current code changes are pushed |
+| Groq credential security | Outstanding P0 | Server-side Groq configuration and error handling exist | A replacement key is not configured or verified here. Treat any key previously exposed in chat as compromised |
+| Encrypted backups | Code implemented, operation inactive | AES-GCM backup format, checksum, CI restore, daily workflow and 35-day artifact retention | BACKUP_ENABLED, source DB URL, encryption key and live restore rehearsal are not configured |
+| External monitoring | Code implemented, operation inactive | Uptime workflow and Slack-compatible alert workflow | No webhook recipient is configured or delivery verified. Vercel runtime logs are not monitored |
+| Rate-limit cleanup | Code implemented, operation inactive | Idempotent command and daily scheduled workflow | OPERATIONS_ENABLED and maintenance database secret are not configured |
+| Neon concurrency | Benchmark ready, unrun | Disposable PostgreSQL CI tests and staging benchmark script | No verified Neon staging branch connection or measured p50/p95/p99 result |
+| Accessibility | Baseline with gaps | Automated markup/palette checks and prior focused manual audit | Deployed keyboard flow after voice changes, screen reader, 200%/400% zoom, high contrast and reduced-motion checks remain |
+| Groq evaluation and costs | Instrumentation and runner implemented, live run pending | Provider token usage snapshot, separate 40-intent Groq evaluator and dated pricing snapshot | Requires replacement key. No actual Groq accuracy or cost report exists. Production token usage is not durably aggregated |
+| Speech Manager | Implemented baseline, device testing pending | Browser TTS/STT adapters, language choices, voice selection, playback controls, queue, cancellation and deduplication | Native browser voice availability varies. Hindi generation in deterministic local mode is limited |
+| Partner delivery integrations | External access blocked | TwiggyLocalProvider is functional; provider interfaces preserve extension points | Authorized Swiggy/Zomato partner API access is required |
+
+## Work completed in this update
+
+- Added chunked AES-256-GCM archive encryption, key validation, integrity checks, and an encrypted restore path.
+- Added a PostgreSQL CI backup and restore test using an isolated disposable database.
+- Added opt-in daily encrypted backup, cleanup, and failure-notification workflows. They remain disabled until operator secrets and variables are set.
+- Made cleanup idempotent and added structured success/failure records.
+- Added Groq model and token-usage capture, a separate live evaluation runner, and a dated official price snapshot.
+- Added a Neon staging concurrency benchmark that refuses to run without an explicit staging URL, staging label, and confirmation flag.
+- Added the browser Speech Manager and voice settings. Existing order preview and explicit confirmation remain authoritative.
+- Added production-readiness status and evidence docs, including Technical, DevOps, and UI PRD addenda.
+
+## Operational setup required
+
+Repository variables and secrets are not configured by code changes. Before calling these workflows operational, configure BACKUP_ENABLED, BACKUP_DATABASE_URL, BACKUP_ENCRYPTION_KEY, OPERATIONS_ENABLED, MAINTENANCE_DATABASE_URL, ALERTS_ENABLED, and ALERT_WEBHOOK_URL in GitHub Actions. Confirm that the alert recipient receives a failure test.
+
+Before calling the live Groq evaluation complete, rotate the exposed credential, store its replacement only as a server-side secret, verify the old credential is rejected, and run scripts/evaluate_groq.py with a disposable database.
+
+Before calling Neon concurrency validated, create and verify a dedicated Neon staging branch, set STAGING_DATABASE_URL and NEON_STAGING_BRANCH outside the repository, and run scripts/neon_concurrency_benchmark.py. Do not run the benchmark against production.
 
 ## Release conclusion
 
-The local end-to-end product and MCP path have operational protections, repeatable backup/restore tooling, rate limiting, and a focused accessibility audit. A production rollout still needs an operator-owned backup destination and schedule, alert recipients, a production database concurrency exercise, and wider assistive-technology testing. Real Swiggy/Zomato orders and payments remain unavailable until authorized integrations are supplied.
+The local commerce, MCP and simulated ordering product remains the core working system. This update makes several production operations reproducible and adds verification tooling. Production readiness is still conditional on credential rotation, enabled backup and alert services, a Neon staging run, and deployed assistive-technology verification. Real Swiggy/Zomato fulfilment remains unavailable without authorized partner access.

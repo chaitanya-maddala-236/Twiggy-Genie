@@ -63,6 +63,21 @@ def test_static_interactive_controls_have_accessible_names():
     assert not unlabeled_buttons, f"Unlabeled buttons: {unlabeled_buttons}"
 
 
+def test_speech_controls_have_language_voice_and_message_actions():
+    html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    js = (ROOT / "web" / "app.js").read_text(encoding="utf-8")
+    manager = (ROOT / "web" / "speech-manager.js").read_text(encoding="utf-8")
+    assert '<option value="hi">हिंदी</option>' in html
+    assert 'id="speech-voice-select" aria-label="Select spoken voice"' in html
+    assert 'aria-label="Pause or resume spoken reply"' in html
+    assert 'aria-label="Stop spoken reply"' in html
+    assert 'aria-label", "Listen to this Genie message"' in js
+    assert "new BrowserTTSProvider()" in manager
+    assert "new BrowserSTTProvider()" in manager
+    assert "this.generation += 1" in manager
+    assert "this.spokenIds.has(fingerprint)" in manager
+
+
 def test_dialogs_and_account_tabs_have_complete_aria_relationships():
     html = (ROOT / "web" / "index.html").read_text(encoding="utf-8")
     ids = set(re.findall(r'\bid="([^"]+)"', html, re.I))

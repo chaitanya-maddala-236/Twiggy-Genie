@@ -21,7 +21,9 @@ jobs:
       - name: Check Python compilation
         run: python -m compileall -q app tests scripts
       - name: Check browser JavaScript syntax
-        run: node --check web/app.js
+        run: node --check web/app.js && node --check web/speech-manager.js
+      - name: Test Speech Manager queue and browser adapters
+        run: node --test tests/speech-manager.test.cjs
       - name: Run API, MCP, and safety tests
         env:
           DATABASE_URL: sqlite:///./ci.db
@@ -65,9 +67,10 @@ jobs:
         env:
           DATABASE_URL: postgresql+psycopg://twiggy:twiggy-test-only@localhost:5432/twiggy_ci
         run: python -m app.seed
-      - name: Create and checksum a PostgreSQL backup
+      - name: Create and checksum an encrypted PostgreSQL backup
         env:
           BACKUP_DATABASE_URL: postgresql+psycopg://twiggy:twiggy-test-only@localhost:5432/twiggy_ci
+          BACKUP_ENCRYPTION_KEY: dHdpZ2d5LWJhY2t1cC10ZXN0LWtleS0zMi1ieXRlcyE=
         run: python scripts/db_backup.py --output "$RUNNER_TEMP/twiggy-ci.backup"
       - name: Create an empty disposable restore database
         env:
@@ -76,4 +79,5 @@ jobs:
       - name: Verify full PostgreSQL restore
         env:
           RESTORE_DATABASE_URL: postgresql+psycopg://twiggy:twiggy-test-only@localhost:5432/twiggy_restore_ci
+          BACKUP_ENCRYPTION_KEY: dHdpZ2d5LWJhY2t1cC10ZXN0LWtleS0zMi1ieXRlcyE=
         run: python scripts/verify_db_restore.py "$RUNNER_TEMP/twiggy-ci.backup"

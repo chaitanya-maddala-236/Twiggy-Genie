@@ -62,6 +62,12 @@ class GroqProvider:
         self.model = model.strip()
         self.base_url = base_url.strip()
         self.timeout = httpx.Timeout(timeout_seconds, connect=connect_timeout_seconds)
+        self.request_count = 0
+        self.prompt_tokens = 0
+        self.cached_prompt_tokens = 0
+        self.completion_tokens = 0
+        self.usage_reported = True
+        self.reported_model: str | None = None
 
     @classmethod
     def from_environment(cls) -> "GroqProvider":
@@ -107,9 +113,39 @@ class GroqProvider:
             message = data["choices"][0]["message"]
             if not isinstance(message, dict):
                 raise TypeError("The assistant message was not an object.")
+            self.request_count += 1
+            if isinstance(data.get("model"), str):
+                self.reported_model = data["model"]
+            usage = data.get("usage")
+            if not isinstance(usage, dict):
+                self.usage_reported = False
+            else:
+                prompt = usage.get("prompt_tokens", usage.get("input_tokens"))
+                completion = usage.get("completion_tokens", usage.get("output_tokens"))
+                if isinstance(prompt, int) and isinstance(completion, int):
+                    self.prompt_tokens += max(prompt, 0)
+                    self.completion_tokens += max(completion, 0)
+                    details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+                    cached = details.get("cached_tokens", 0) if isinstance(details, dict) else 0
+                    self.cached_prompt_tokens += max(cached, 0) if isinstance(cached, int) else 0
+                else:
+                    self.usage_reported = False
             return message
         except (ValueError, KeyError, IndexError, TypeError) as error:
             raise LLMProviderError("LLM_RESPONSE_INVALID", "Groq returned an unreadable response. Please retry.", 502) from error
+
+    def usage_snapshot(self) -> dict[str, Any]:
+        return {
+            "provider": "groq",
+            "model": self.reported_model or self.model,
+            "configured_model": self.model,
+            "request_count": self.request_count,
+            "usage_reported": self.usage_reported and self.request_count > 0,
+            "input_tokens": self.prompt_tokens,
+            "cached_input_tokens": min(self.cached_prompt_tokens, self.prompt_tokens),
+            "output_tokens": self.completion_tokens,
+            "total_tokens": self.prompt_tokens + self.completion_tokens,
+        }
 
     def generate_response(self, messages: list[dict[str, Any]]) -> dict[str, Any]:
         return self._request({"model": self.model, "messages": messages, "temperature": 0.15, "max_tokens": 900})

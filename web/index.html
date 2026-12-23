@@ -83,14 +83,20 @@
             <div class="composer-footer">
               <div class="composer-tools">
                 <button class="voice-button" id="voice-input" type="button" disabled title="Speak your request" aria-label="Speak your request">🎙</button>
-                <label class="voice-output-label" title="Prefers a warm Indian female voice when one is available on your device"><input type="checkbox" id="voice-output" /> Speak replies</label>
                 <label class="language-label" for="language-select">LANG</label>
-                <select id="language-select" aria-label="Response language"><option value="en">EN</option><option value="hinglish">Hinglish</option></select>
+                  <select id="language-select" aria-label="Response language"><option value="en">EN</option><option value="hi">हिंदी</option><option value="hinglish">Hinglish</option></select>
                 <span class="composer-hints"><span class="hint-key">↵</span> Send <span class="hint-separator">·</span> Safety checks stay on</span>
               </div>
               <button class="send-button" id="send-button" type="submit" disabled><span>Send request</span><span class="send-arrow">↗</span></button>
             </div>
             <div class="voice-capability-note" id="voice-capability-note" role="status" aria-live="polite" hidden></div>
+              <div class="speech-settings">
+                <label class="voice-output-label" title="Prefers a warm Indian female voice when one is available on your device"><input type="checkbox" id="voice-output" /> Speak replies</label>
+                <label for="speech-voice-select">Spoken voice</label>
+                <select id="speech-voice-select" aria-label="Select spoken voice"><option value="auto">Auto · Indian voice</option></select>
+                <button id="speech-pause" type="button" aria-label="Pause or resume spoken reply">Pause</button>
+                <button id="speech-stop" type="button" aria-label="Stop spoken reply">Stop</button>
+              </div>
           </form>
           <div class="composer-note">Genie checks every item before it reaches your cart. Orders are placed only after your confirmation.</div>
         </div>
@@ -194,6 +200,7 @@
   </div>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=partner-llm-7" defer></script>
+  <script src="/static/speech-manager.js?v=speech-manager-1" defer></script>
+  <script src="/static/app.js?v=speech-manager-1" defer></script>
 </body>
 </html>

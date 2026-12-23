@@ -1,0 +1,88 @@
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const test = require("node:test");
+const vm = require("node:vm");
+
+function makeSpeechManager() {
+  const spoken = [];
+  let cancelCount = 0;
+  let paused = false;
+  let current = null;
+  const recognitionInstances = [];
+  class Utterance {
+    constructor(text) { this.text = text; }
+  }
+  class Recognition {
+    constructor() { recognitionInstances.push(this); }
+    start() { this.started = true; this.onstart?.(); }
+    stop() { this.stopped = true; this.onend?.(); }
+  }
+  const synthesis = {
+    speaking: false,
+    get paused() { return paused; },
+    getVoices: () => [
+      { name: "English Male", lang: "en-US" },
+      { name: "Indian English Female", lang: "en-IN" },
+      { name: "Hindi Indian Female", lang: "hi-IN" },
+    ],
+    speak(utterance) { current = utterance; spoken.push(utterance); this.speaking = true; },
+    cancel() { cancelCount += 1; current = null; this.speaking = false; paused = false; },
+    pause() { if (this.speaking) paused = true; },
+    resume() { paused = false; },
+  };
+  const window = { speechSynthesis: synthesis, SpeechRecognition: Recognition };
+  const script = fs.readFileSync(path.join(__dirname, "..", "web", "speech-manager.js"), "utf8");
+  vm.runInNewContext(script, { window, SpeechSynthesisUtterance: Utterance, Date, Math });
+  return { manager: window.TwiggySpeech, spoken, recognitionInstances, synthesis, cancelCount: () => cancelCount, current: () => current };
+}
+
+test("queues sentences in order and selects an installed Indian voice", () => {
+  const env = makeSpeechManager();
+  assert.equal(env.manager.enqueue("Hello. Welcome back!", { language: "en" }), true);
+  assert.equal(env.spoken.length, 1);
+  assert.equal(env.spoken[0].text, "Hello.");
+  assert.equal(env.spoken[0].lang, "en-IN");
+  assert.equal(env.spoken[0].voice.name, "Indian English Female");
+  env.current().onend();
+  assert.equal(env.spoken.length, 2);
+  assert.equal(env.spoken[1].text, "Welcome back!");
+});
+
+test("deduplicates automatic speech and cancels queued speech on stop", () => {
+  const env = makeSpeechManager();
+  assert.equal(env.manager.enqueue("One. Two.", { id: "reply-1" }), true);
+  assert.equal(env.manager.enqueue("One. Two.", { id: "reply-1" }), false);
+  assert.equal(env.manager.enqueue("Later.", { id: "reply-2" }), true);
+  env.manager.stop();
+  assert.equal(env.cancelCount(), 1);
+  assert.equal(env.manager.enqueue("Fresh response.", { id: "reply-3" }), true);
+  assert.equal(env.spoken.at(-1).text, "Fresh response.");
+});
+
+test("manual replay interrupts old speech and pause/resume controls work", () => {
+  const env = makeSpeechManager();
+  env.manager.enqueue("Old response.", { id: "old" });
+  assert.equal(env.manager.playNow("Read this message.", { language: "hi", voiceName: "auto" }), true);
+  assert.equal(env.current().text, "Read this message.");
+  assert.equal(env.current().lang, "hi-IN");
+  assert.equal(env.current().voice.name, "Hindi Indian Female");
+  env.manager.pause();
+  assert.equal(env.synthesis.paused, true);
+  env.manager.resume();
+  assert.equal(env.synthesis.paused, false);
+});
+
+test("Hindi speech input uses hi-IN and forwards the transcript to the caller", () => {
+  const env = makeSpeechManager();
+  let finalTranscript = "";
+  assert.equal(env.manager.startListening("hi", {
+    onTranscript: (value) => { finalTranscript = value; },
+  }), true);
+  const recognition = env.recognitionInstances[0];
+  assert.equal(recognition.lang, "hi-IN");
+  recognition.onresult({ resultIndex: 0, results: [{ 0: { transcript: "दो मसाला डोसा" }, isFinal: true }] });
+  assert.equal(finalTranscript, "दो मसाला डोसा");
+  env.manager.stopListening();
+  assert.equal(recognition.stopped, true);
+});

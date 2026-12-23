@@ -11,7 +11,7 @@ Twiggy Genie is a working local food-ordering prototype with a cyberpunk chat UI
 - Streaming chat and concise, user-facing search summaries, multi-turn clarification and cart edits, and a backend preview/confirmation gate
 - Server-side diet, allergen, local opening-hours, cart-ownership, price, high-value preview, confirmation-expiry, idempotent retry and stale-snapshot checks
 - Order lifecycle worker and SSE updates
-- Voice input and spoken responses through browser Web Speech APIs, with English and Hinglish (Romanized or Devanagari) transcript handling and best-effort preference for an Indian female voice
+- Browser Speech Manager with TTS and STT adapters, English/Hindi/Hinglish language choice, installed voice selection, sentence queue, message Listen/Pause/Stop controls, stale-output cancellation, and duplicate auto-speech suppression
 - Meal-aware discovery for breakfast, lunch, and dinner, with clearer handling when an exact dish is not present in the local catalog
 - Up to three distinct, profile-eligible dish alternatives with a safe choose-instead flow that revalidates the pick and refreshes the order preview
 - Story-driven, cyberpunk interface with a warm Genie character, crave-to-delivery journey rail, illustrated dish categories, order previews, and delivery art tied to actual order status
@@ -21,7 +21,7 @@ Twiggy Genie is a working local food-ordering prototype with a cyberpunk chat UI
 - Local provider abstractions for restaurant search, menu validation, distance-based delivery estimates, checkout and order lifecycle simulation
 - Shared PostgreSQL/SQLite request limits, opaque request IDs and redacted latency/status logs
 - Atomic one-active-cart-per-user database constraint with PostgreSQL race tests
-- SQLite and PostgreSQL backup/checksum scripts plus an isolated restore verifier exercised in CI
+- AES-GCM-encrypted SQLite/PostgreSQL backup tooling, checksum verification, isolated restore verification, and PostgreSQL CI restore tests
 
 ## Visual and voice experience
 
@@ -29,7 +29,7 @@ The app is a usable ordering workspace with profile/session controls, chat, live
 
 Illustrations in `web/assets/` share a cream-and-saffron Genie style. Available category art covers paneer, dosa, chicken biryani, and vegetable biryani. The source catalog does not include restaurant photography, so these are explicitly labeled category illustrations and are not presented as exact photos of a restaurant dish. The visual system uses CSS motion for the Genie, journey stages, tool traces, cards and delivery state, with reduced-motion preferences honored.
 
-The microphone and spoken-response controls use browser Web Speech APIs. Speech synthesis ranks available `hi-IN` and `en-IN` voices and names commonly associated with female voices, with a warm rate and pitch setting. Browser voice catalogs vary, so the requested voice cannot be guaranteed on every device. Recognition and speech synthesis depend on browser support, and microphone input also needs user permission. If a browser lacks either API, the composer explains which voice capability is unavailable while typed chat remains available. Hinglish support includes common Romanized and Devanagari food, dietary, budget, meal-time and quantity phrases.
+The Speech Manager uses browser Web Speech APIs. It ranks installed hi-IN and en-IN voices and names commonly associated with female voices, with a voice picker. Browser voice catalogs vary, so the requested voice cannot be guaranteed on every device. Recognition and speech synthesis depend on browser support, and microphone input also needs user permission. If a browser lacks either API, the composer explains which capability is unavailable while typed chat remains available. Groq is instructed to reply in English, Hindi, or Hinglish. Hinglish and some common Devanagari food, diet, budget, meal-time, quantity, and confirmation phrases are normalized. Local deterministic replies remain English-first.
 
 Food discovery is grounded in the supplied local catalog of 120 restaurants and 3,000 menu entries across six cities and eight cuisine groups. Meal-time scoring covers common Indian breakfast, lunch and dinner dishes. A particular dish still has to exist on an open restaurant menu in the selected city and satisfy the user's diet, allergen, budget and ETA limits. Missing inventory is surfaced as unavailable rather than fabricated. `TwiggyLocalProvider` is the functional default. Its estimate uses restaurant coordinates and optional customer coordinates. The sign-up and Preferences screens can request device coordinates only after the user presses the location button and accepts the browser prompt. Without coordinates, ETA uses the selected city center. `SwiggyProvider` and `ZomatoProvider` are fail-closed extension points and do not call speculative endpoints. No live partner inventory, pricing, orders or delivery data are claimed. See [Provider integration readiness](PROVIDER_INTEGRATION.md) for the adapter boundaries and access conditions.
 
@@ -82,7 +82,7 @@ Production app: [https://twiggy-genie-pi.vercel.app/](https://twiggy-genie-pi.ve
 
 Vercel runs the FastAPI app as a serverless function. Connect a managed PostgreSQL database before using signup, carts, or orders. Set its pooled connection string as `DATABASE_URL_POOLED` when the provider supplies one. The app falls back to `DATABASE_URL` for providers with a single connection string. Startup creates missing tables, applies the in-repo order-idempotency and active-cart uniqueness migrations, then initializes the bundled catalog while holding a PostgreSQL advisory lock. If an existing database contains multiple active carts for a user, startup fails with a specific error rather than discarding cart data. This migration hook is not a replacement for a full migration history and rollback framework. The Vercel configuration includes the web assets and catalog data in the function bundle.
 
-The local `app.worker` process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. The default `COMMERCE_PROVIDER=twiggy_local` uses the local order simulator, and order responses say `fulfillment_mode: SIMULATED`. Live Swiggy or Zomato menus, checkout, delivery dispatch and provider tracking require authorized partner access. Database-backed rate limits are shared across Vercel instances. A scheduled GitHub Actions uptime workflow checks `/health` and `/ready` every 15 minutes. Configure alert recipients and log retention in GitHub/Vercel. Backups are not uploaded to repository or Actions storage. Use the scripts and secure offsite-storage procedure in [RUNBOOK.md](RUNBOOK.md).
+The local app.worker process is not used on Vercel. Order status advances when the order status stream or tracking endpoints are read, so tracking continues while the browser is connected. The default COMMERCE_PROVIDER=twiggy_local uses the local order simulator, and order responses say fulfillment_mode: SIMULATED. Live Swiggy or Zomato menus, checkout, delivery dispatch and provider tracking require authorized partner access. Database-backed rate limits are shared across Vercel instances. A scheduled GitHub Actions uptime workflow checks /health and /ready every 15 minutes. Separate opt-in workflows define daily encrypted backup, rate-limit cleanup, and failure notifications. They remain disabled until their repository variables and secrets are configured. Backup artifacts use 35-day GitHub Actions retention, but an independent storage provider is not configured. See [Backup and recovery](BACKUP_AND_RECOVERY.md) and [Monitoring runbook](MONITORING_RUNBOOK.md).
 
 ## MCP setup
 
@@ -109,11 +109,15 @@ The evaluation-token endpoint exists for local and automated testing and is prot
 ```powershell
 python -m pytest -q
 node --check web/app.js
+node --check web/speech-manager.js
+node --test tests/speech-manager.test.cjs
 python -m compileall -q app tests scripts
 python -m app.evaluation --limit 40 --out reports/evaluation.json
 ```
 
-Latest local run, 2026-12-22
+Latest deterministic local run, 2026-12-23
+
+Latest verification: 76 Python tests passed, 2 PostgreSQL-only tests skipped on this SQLite workspace, and 4 Node Speech Manager tests passed. CI runs the PostgreSQL concurrency and encrypted restore checks against its disposable PostgreSQL service.
 
 | Metric | Result |
 |---|---:|
@@ -121,12 +125,26 @@ Latest local run, 2026-12-22
 | Task success | 100% |
 | Constraint violations | 0 |
 | Average tool calls | 12.1 |
-| Average chat request latency | 4176.33 ms |
+| Average chat request latency | 708,965.71 ms, distorted by one runner outlier |
+| Median / P95 chat latency | 3,863.78 ms / 6,935.19 ms |
+| P99 / maximum chat latency | 28,228,682.27 ms, one outlier |
 | Estimated LLM cost | $0.0000 |
 | Clarification accuracy | 100% across 6 expected cases |
 | Confirmation compliance | 100% across 7 expected cases |
 
-Latency is local TestClient timing through the first-party authenticated MCP protocol bridge. Cost is zero because the reproducible eval runs in explicit `LLM_PROVIDER=local` mode and makes no LLM requests. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
+Latency is local TestClient timing through the first-party authenticated MCP protocol bridge. One sample reported roughly 7.8 hours although the run completed in minutes, so the arithmetic mean and P99 are unreliable for normal latency. The raw per-intent value is retained. Cost is zero because the reproducible eval runs in explicit `LLM_PROVIDER=local` mode and makes no LLM requests. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
+
+Live Groq evaluation is separate. After configuring a replacement server-side key, refresh the dated model price snapshot and run the evaluator using a disposable database:
+
+    python scripts/evaluate_groq.py --limit 40 --out reports/evaluation-groq.json
+
+The live evaluator records API-reported tokens and estimates input, cached-input, and output cost. It refuses to apply the gpt-oss-20b pricing snapshot to a different model and reports no cost when usage is missing. No live Groq result is claimed until the script succeeds with an uncompromised key. See [Groq evaluation report](GROQ_EVALUATION_REPORT.md).
+
+## Production readiness and access-dependent work
+
+The encrypted backup workflow is scheduled daily at 03:15 UTC, cleanup at 03:35 UTC, and uptime checks every 15 minutes. Backup and cleanup jobs require BACKUP_ENABLED=true and OPERATIONS_ENABLED=true. External webhook notifications require ALERTS_ENABLED=true and ALERT_WEBHOOK_URL. These workflows are code-ready but inactive until the database URLs, encryption key, recipient, and variables are configured.
+
+PostgreSQL concurrency tests run against disposable CI Postgres. A staging-only Neon benchmark is available at scripts/neon_concurrency_benchmark.py, but no Neon branch-specific P50/P95/P99 or duplicate-order result is claimed because a verified staging connection was not available. The deployed screen-reader, zoom, high-contrast, and reduced-motion audit also remains open. Read [Final gap analysis](FINAL_GAP_ANALYSIS.md) for the evidence and limitations.
 
 ## Important endpoint map
 
@@ -154,6 +172,7 @@ Latency is local TestClient timing through the first-party authenticated MCP pro
 - [Threat model](THREAT_MODEL.md)
 - [Error catalog](ERROR_CATALOG.md)
 - [Accessibility audit](ACCESSIBILITY_AUDIT.md)
+- [Accessibility report](ACCESSIBILITY_REPORT.md)
 - [Evaluation specification](EVALUATION_SPEC.md)
 - [Operations runbook](RUNBOOK.md)
 - [Development-agent protocol](AGENT_PROTOCOL.md)
@@ -162,6 +181,14 @@ Latency is local TestClient timing through the first-party authenticated MCP pro
 - [Cyberpunk UI specification](CYBERPUNK_UI_SPEC.md)
 - [Requirement and verification checklist](REQUIREMENTS_CHECKLIST.md)
 - [Provider integration readiness](PROVIDER_INTEGRATION.md)
+- [Speech Manager specification](TTS_SPEC.md)
+- [Backup and recovery](BACKUP_AND_RECOVERY.md)
+- [Monitoring runbook](MONITORING_RUNBOOK.md)
+- [Neon concurrency report](NEON_CONCURRENCY_REPORT.md)
+- [Groq evaluation report](GROQ_EVALUATION_REPORT.md)
+- [Technical PRD addendum](PRD_TECHNICAL.md)
+- [DevOps PRD addendum](PRD_DEVOPS.md)
+- [UI PRD addendum](PRD_UI.md)
 
 The development hierarchy is a planning and review model. It is distinct from the runtime Genie workflow. The current implementation uses FastAPI, SQLAlchemy, SQLite by default (PostgreSQL supported through `DATABASE_URL`), a vanilla JavaScript frontend, and the official Python MCP SDK. `COMMERCE_PROVIDER=twiggy_local` selects the seeded local implementation behind the commerce API and MCP tools. `LLM_PROVIDER=groq` selects Groq tool calling through the `LLMProvider` interface, while `LLM_PROVIDER=local` selects deterministic local intent logic. External MCP clients invoke the same commerce operations over Streamable HTTP.
 
@@ -170,6 +197,6 @@ The development hierarchy is a planning and review model. It is distinct from th
 - The production app is deployed at [twiggy-genie-pi.vercel.app](https://twiggy-genie-pi.vercel.app/), backed by managed Neon PostgreSQL. The public MCP endpoint is [https://twiggy-genie-pi.vercel.app/mcp](https://twiggy-genie-pi.vercel.app/mcp). Health and database readiness checks are available at `/health` and `/ready`.
 - `Dockerfile` and `docker-compose.yml` provide a reproducible local stack. Runtime databases and `.env` files are excluded by `.gitignore`.
 - Published to the public repository the user specified at [chaitanya-maddala-236/Twiggy-Genie](https://github.com/chaitanya-maddala-236/Twiggy-Genie) on `main`.
-- SQLAlchemy creates missing schema on startup and additive migrations maintain order idempotency and one active cart per user. PostgreSQL concurrency and backup/restore are tested in CI. The repo includes shared request limits, request logs and a scheduled uptime workflow. Offsite backup scheduling/storage, external alerting, WAF rules, Alembic migration history, and deployment rollback automation remain operator responsibilities. Order fulfillment is simulated. Live Swiggy or Zomato menu, checkout, dispatch, and tracking integrations need partner API access.
+- SQLAlchemy creates missing schema on startup and additive migrations maintain order idempotency and one active cart per user. PostgreSQL concurrency and encrypted backup/restore are tested in CI. The repo includes shared request limits, request logs and scheduled uptime, backup, cleanup, and alert workflows. The backup/cleanup/alert workflows remain disabled until operators configure their variables and secrets. An independent storage provider, WAF rules, Alembic migration history, deployment rollback automation, and Neon staging stress evidence remain open. Order fulfillment is simulated. Live Swiggy or Zomato menu, checkout, dispatch, and tracking integrations need partner API access.
 - Weather suggestions use Open-Meteo when reachable and fall back cleanly when unavailable. The location is the user's city center unless profile coordinates are provided.
 - Web Speech support depends on browser support and permissions. Voice controls do not grant permission automatically.

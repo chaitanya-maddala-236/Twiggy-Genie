@@ -1,0 +1,57 @@
+name: Twiggy Genie encrypted database backup
+
+on:
+  schedule:
+    - cron: "15 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    if: vars.BACKUP_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install backup dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Create encrypted backup and checksum
+        env:
+          BACKUP_DATABASE_URL: ${{ secrets.BACKUP_DATABASE_URL }}
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          test -n "$BACKUP_DATABASE_URL"
+          test -n "$BACKUP_ENCRYPTION_KEY"
+          python scripts/db_backup.py --output "$RUNNER_TEMP/twiggy-$(date -u +%Y%m%dT%H%M%SZ).backup"
+          echo "BACKUP_PATH=$(find "$RUNNER_TEMP" -maxdepth 1 -name 'twiggy-*.backup' -print -quit)" >> "$GITHUB_ENV"
+      - name: Verify encrypted archive integrity
+        env:
+          BACKUP_ENCRYPTION_KEY: ${{ secrets.BACKUP_ENCRYPTION_KEY }}
+        run: |
+          python - "$BACKUP_PATH" <<'PY'
+          import sys
+          from pathlib import Path
+          from scripts.db_backup import decrypt_file
+          source = Path(sys.argv[1])
+          target = Path(source.parent) / "restore-check.dump"
+          decrypt_file(source, target, __import__("os").environ["BACKUP_ENCRYPTION_KEY"])
+          target.unlink()
+          print("Encrypted backup authenticated and decrypted successfully.")
+          PY
+      - name: Retain encrypted backup offsite in GitHub Actions artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: twiggy-encrypted-postgres-backup-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/twiggy-*.backup
+            ${{ runner.temp }}/twiggy-*.backup.sha256
+          if-no-files-found: error
+          retention-days: 35

@@ -10,10 +10,13 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import URL, make_url
+
+from scripts.db_backup import decrypt_file, is_encrypted_backup
 
 
 def _verify_checksum(backup: Path) -> None:
@@ -33,8 +36,11 @@ def _sqlite_restore(backup: Path, target: Path) -> tuple[int, int]:
     if target.exists():
         raise RuntimeError("The SQLite restore target already exists. Choose a new disposable path.")
     try:
-        with sqlite3.connect(backup) as source, sqlite3.connect(target) as destination:
+        source = sqlite3.connect(backup)
+        destination = sqlite3.connect(target)
+        try:
             source.backup(destination)
+            destination.commit()
             check = destination.execute("PRAGMA integrity_check").fetchone()
             if not check or check[0] != "ok":
                 raise RuntimeError("The restored SQLite database failed its integrity check.")
@@ -43,6 +49,9 @@ def _sqlite_restore(backup: Path, target: Path) -> tuple[int, int]:
             if restaurants != 120 or dishes != 3000:
                 raise RuntimeError(f"Unexpected restored catalog size ({restaurants} restaurants, {dishes} dishes).")
             return restaurants, dishes
+        finally:
+            destination.close()
+            source.close()
     except Exception:
         target.unlink(missing_ok=True)
         raise
@@ -85,19 +94,36 @@ def main() -> int:
     parser.add_argument("backup", type=Path)
     parser.add_argument("--target-url", default=os.getenv("RESTORE_DATABASE_URL"))
     parser.add_argument("--sqlite-target", type=Path, help="Disposable SQLite target path when testing a SQLite backup")
+    parser.add_argument("--encryption-key", default=os.getenv("BACKUP_ENCRYPTION_KEY"), help="URL-safe base64 32-byte backup key, or BACKUP_ENCRYPTION_KEY")
     args = parser.parse_args()
     if not args.backup.is_file():
         print("Backup file does not exist.", file=sys.stderr)
         return 2
     try:
-        _verify_checksum(args.backup)
-        if args.sqlite_target:
-            counts = _sqlite_restore(args.backup, args.sqlite_target.resolve())
+        backup = args.backup.resolve()
+        _verify_checksum(backup)
+        if is_encrypted_backup(backup):
+            if not args.encryption_key:
+                raise RuntimeError("This backup is encrypted. Set BACKUP_ENCRYPTION_KEY or pass --encryption-key.")
+            with tempfile.TemporaryDirectory(prefix="twiggy-restore-") as temporary_directory:
+                plaintext = Path(temporary_directory) / "decrypted.backup"
+                decrypt_file(backup, plaintext, args.encryption_key)
+                if args.sqlite_target:
+                    counts = _sqlite_restore(plaintext, args.sqlite_target.resolve())
+                elif args.target_url:
+                    target_url = make_url(args.target_url)
+                    if target_url.get_backend_name() != "postgresql":
+                        raise RuntimeError("--target-url must point to a disposable PostgreSQL database. Use --sqlite-target for SQLite.")
+                    counts = _postgres_restore(plaintext, target_url)
+                else:
+                    raise RuntimeError("Set RESTORE_DATABASE_URL or provide --sqlite-target for a disposable restore target.")
+        elif args.sqlite_target:
+            counts = _sqlite_restore(backup, args.sqlite_target.resolve())
         elif args.target_url:
             target_url = make_url(args.target_url)
             if target_url.get_backend_name() != "postgresql":
                 raise RuntimeError("--target-url must point to a disposable PostgreSQL database. Use --sqlite-target for SQLite.")
-            counts = _postgres_restore(args.backup.resolve(), target_url)
+            counts = _postgres_restore(backup, target_url)
         else:
             raise RuntimeError("Set RESTORE_DATABASE_URL or provide --sqlite-target for a disposable restore target.")
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError, sqlite3.Error) as error:

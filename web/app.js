@@ -5,7 +5,7 @@ const state = {
   authMode: "login",
   language: localStorage.getItem("tg_language") || "en",
   voiceOutput: localStorage.getItem("tg_voice_output") !== "false",
-  speechVoices: [],
+  voiceName: localStorage.getItem("tg_voice_name") || "auto",
   currentGroup: null,
   lastOrderStatuses: new Map(),
   eventController: null,
@@ -65,6 +65,35 @@ function createMessage(role, text = "") {
   bubble.className = "bubble";
   bubble.textContent = text;
   wrapper.append(meta, bubble);
+  if (role === "assistant") {
+    const controls = document.createElement("div");
+    controls.className = "message-actions";
+    controls.hidden = !String(text || "").trim() || !window.speechSynthesis;
+    const listen = document.createElement("button");
+    listen.type = "button";
+    listen.textContent = "Listen";
+    listen.setAttribute("aria-label", "Listen to this Genie message");
+    listen.addEventListener("click", () => {
+      if (!bubble.textContent.trim()) return;
+      window.TwiggySpeech?.playNow(bubble.textContent, { language: state.language, voiceName: state.voiceName });
+      $("speech-pause").textContent = "Pause";
+    });
+    const pause = document.createElement("button");
+    pause.type = "button";
+    pause.textContent = "Pause";
+    pause.setAttribute("aria-label", "Pause or resume this spoken reply");
+    pause.addEventListener("click", () => {
+      if (window.speechSynthesis?.paused) { window.TwiggySpeech?.resume(); pause.textContent = "Pause"; }
+      else { window.TwiggySpeech?.pause(); pause.textContent = "Resume"; }
+    });
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.textContent = "Stop";
+    stop.setAttribute("aria-label", "Stop spoken reply");
+    stop.addEventListener("click", () => { window.TwiggySpeech?.stop(); pause.textContent = "Pause"; });
+    controls.append(listen, pause, stop);
+    wrapper.append(controls);
+  }
   list.append(wrapper);
   list.scrollTop = list.scrollHeight;
   return { wrapper, bubble };
@@ -616,6 +645,12 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
   if (!message.trim()) return;
   if (!state.profile) { showAuth(); return; }
   const requestStartedAt = performance.now();
+  window.TwiggySpeech?.stop();
+  const globalPause = $("speech-pause");
+  if (globalPause) globalPause.textContent = "Pause";
+  const speechStream = state.voiceOutput
+    ? window.TwiggySpeech?.beginStream({ language: state.language, voiceName: state.voiceName, id: `chat:${Date.now()}` })
+    : null;
   setJourneyStage("discovery");
   if (!hideUserMessage) createMessage("user", message);
   $("chat-input").value = "";
@@ -683,6 +718,7 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
           appendToolTrace(wrapper, toolCalls);
         }
         if (eventName === "token") {
+          speechStream?.append(data.text);
           if (searchStarted) {
             bufferedSearchText += data.text;
           } else {
@@ -695,6 +731,7 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
       }
     }
     if (!finalResult) throw new Error("The response ended before Genie could confirm the result.");
+    speechStream?.finish();
     if (finalResult) {
       const hasSearchTrace = toolCalls.some((call) => call.tool === "search_restaurants");
       if (hasSearchTrace) {
@@ -705,6 +742,7 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
         }
         bubble.textContent = finalResult.text || bufferedSearchText;
       }
+      wrapper.querySelector(".message-actions")?.removeAttribute("hidden");
       thinking.remove();
       state.sessionId = finalResult.session_id || state.sessionId;
       if (state.sessionId) sessionStorage.setItem("tg_session_id", state.sessionId);
@@ -715,13 +753,14 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
       if (finalResult.order) appendOrderCard(wrapper, finalResult.order);
       else if (finalResult.recommendation) setJourneyStage("choice");
       if (finalResult.cart) renderCart(finalResult.cart);
-      if (state.voiceOutput && finalResult.text) speak(finalResult.text);
     }
   } catch (error) {
+    speechStream?.cancel();
     thinking.remove();
     bubble.textContent = error.status === 401
       ? "Your session needs a fresh sign-in. I've kept your message below so you can continue after signing in."
       : `I couldn't confirm the result. ${error.message} I've kept your message. Refresh the cart before trying again so we don't repeat an item.`;
+    wrapper.querySelector(".message-actions")?.removeAttribute("hidden");
     const input = $("chat-input");
     if (!input.value.trim()) input.value = message;
     input.style.height = "auto";
@@ -792,7 +831,7 @@ async function startOrderEvents() {
           if (previous && previous !== order.status) {
             const text = `Live update · order ${order.order_id} is now ${String(order.status).replaceAll("_", " ").toLowerCase()}.`;
             createMessage("assistant", text);
-            if (state.voiceOutput) speak(text);
+            if (state.voiceOutput) speak(text, `order:${order.order_id}:${order.status}`);
           }
         }
       }
@@ -822,78 +861,48 @@ async function loadContextSuggestion() {
   } catch (error) { console.debug("Context suggestion unavailable", error); }
 }
 
-function voiceRecognitionAvailable() { return Boolean(window.SpeechRecognition || window.webkitSpeechRecognition); }
+function voiceRecognitionAvailable() { return Boolean(window.TwiggySpeech?.stt.supported()); }
 function refreshSpeechVoices() {
-  state.speechVoices = window.speechSynthesis?.getVoices?.() || [];
-  return state.speechVoices;
-}
-function preferredIndianFemaleVoice(voices) {
-  const femaleHints = /female|woman|swara|kalpana|heera|raveena|aditi|priya|veena|sangeeta|neerja|leela|manjula|shreya|kavya/i;
-  const maleHints = /male|man|hemant|ravi|aditya|rahul|arjun|guy/i;
-  const preferredLocale = state.language === "hinglish" ? "hi-in" : "en-in";
-  const score = (voice) => {
-    const locale = String(voice.lang || "").toLowerCase();
-    const name = String(voice.name || "");
-    let value = /^(?:hi|en)-in(?:-|$)/i.test(locale) ? 50 : 0;
-    if (locale.startsWith(preferredLocale)) value += 18;
-    if (femaleHints.test(name)) value += 100;
-    if (maleHints.test(name)) value -= 100;
-    return value;
-  };
-  const best = [...voices].sort((a, b) => score(b) - score(a))[0];
-  return best && score(best) > 0 ? best : null;
+  const select = $("speech-voice-select");
+  if (!select || !window.TwiggySpeech) return [];
+  const voices = window.TwiggySpeech.voices();
+  const options = [new Option("Auto · Indian voice", "auto")];
+  for (const voice of voices) options.push(new Option(`${voice.name} · ${voice.lang}`, `${voice.name}::${voice.lang}`));
+  select.replaceChildren(...options);
+  select.value = options.some((option) => option.value === state.voiceName) ? state.voiceName : "auto";
+  state.voiceName = select.value;
+  return voices;
 }
 function updateVoiceCapabilityNotice() {
   const unavailable = [];
   if (!voiceRecognitionAvailable()) unavailable.push("Voice input is unavailable in this browser.");
   if (!window.speechSynthesis) unavailable.push("Spoken replies are unavailable in this browser.");
   const note = $("voice-capability-note");
-  note.textContent = unavailable.length ? `${unavailable.join(" ")} You can still type in English or Hinglish.` : "";
+  $("speech-pause").disabled = !window.speechSynthesis;
+  $("speech-stop").disabled = !window.speechSynthesis;
+  note.textContent = unavailable.length ? `${unavailable.join(" ")} You can still type. Voice language follows the language selector.` : "";
   note.hidden = unavailable.length === 0;
 }
-async function speak(text) {
-  const synthesis = window.speechSynthesis;
-  if (!synthesis || !text) return;
-  synthesis.cancel();
-  let voices = refreshSpeechVoices();
-  if (!voices.length && synthesis.addEventListener) {
-    voices = await new Promise((resolve) => {
-      const finish = () => { clearTimeout(timeout); synthesis.removeEventListener("voiceschanged", onChange); resolve(refreshSpeechVoices()); };
-      const onChange = () => finish();
-      const timeout = setTimeout(finish, 900);
-      synthesis.addEventListener("voiceschanged", onChange, { once: true });
-    });
-  }
-  if (!state.voiceOutput) return;
-  const utterance = new SpeechSynthesisUtterance(text);
-  const voice = preferredIndianFemaleVoice(voices);
-  if (voice) { utterance.voice = voice; utterance.lang = voice.lang || (state.language === "hinglish" ? "hi-IN" : "en-IN"); }
-  else utterance.lang = state.language === "hinglish" ? "hi-IN" : "en-IN";
-  utterance.rate = 0.96;
-  utterance.pitch = 1.08;
-  utterance.volume = 1;
-  synthesis.speak(utterance);
+function speak(text, id = "") {
+  if (!state.voiceOutput || !text) return;
+  window.TwiggySpeech?.enqueue(text, { language: state.language, voiceName: state.voiceName, id });
 }
 
 function toggleVoiceInput() {
-  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!Recognition) { toast("Voice input is not supported in this browser."); return; }
-  if (state.recognition && state.listening) { state.recognition.stop(); return; }
-  const recognition = new Recognition();
-  state.recognition = recognition;
-  recognition.lang = state.language === "hinglish" ? "hi-IN" : "en-IN";
-  recognition.interimResults = true;
-  recognition.continuous = false;
-  recognition.onstart = () => { state.listening = true; $("voice-input").classList.add("listening"); $("voice-input").setAttribute("aria-label", "Stop voice input"); };
-  recognition.onresult = (event) => {
-    let transcript = "";
-    for (let i = event.resultIndex; i < event.results.length; i += 1) transcript += event.results[i][0].transcript;
-    $("chat-input").value = transcript;
-    $("chat-input").dispatchEvent(new Event("input"));
-  };
-  recognition.onerror = (event) => toast(`Voice input ${event.error || "failed"}`);
-  recognition.onend = () => { state.listening = false; $("voice-input").classList.remove("listening"); $("voice-input").setAttribute("aria-label", "Speak your request"); };
-  recognition.start();
+  if (!voiceRecognitionAvailable()) { toast("Voice input is not supported in this browser."); return; }
+  if (window.TwiggySpeech.listening()) { window.TwiggySpeech.stopListening(); return; }
+  window.TwiggySpeech.startListening(state.language, {
+    onState: (active) => {
+      state.listening = active;
+      $("voice-input").classList.toggle("listening", active);
+      $("voice-input").setAttribute("aria-label", active ? "Stop voice input" : "Speak your request");
+    },
+    onTranscript: (transcript) => {
+      $("chat-input").value = transcript;
+      $("chat-input").dispatchEvent(new Event("input"));
+    },
+    onError: (error) => toast(`Voice input ${error}`),
+  });
 }
 
 async function openGroupModal() {
@@ -1166,8 +1175,31 @@ $("cart-close").addEventListener("click", () => {
 });
 $("language-select").value = state.language;
 $("voice-output").checked = state.voiceOutput;
-$("language-select").addEventListener("change", (event) => { state.language = event.target.value; localStorage.setItem("tg_language", state.language); });
-$("voice-output").addEventListener("change", (event) => { state.voiceOutput = event.target.checked; localStorage.setItem("tg_voice_output", String(state.voiceOutput)); });
+$("language-select").addEventListener("change", (event) => {
+  window.TwiggySpeech?.stop();
+  if (window.TwiggySpeech?.listening()) window.TwiggySpeech.stopListening();
+  state.language = event.target.value;
+  localStorage.setItem("tg_language", state.language);
+});
+$("voice-output").addEventListener("change", (event) => {
+  state.voiceOutput = event.target.checked;
+  localStorage.setItem("tg_voice_output", String(state.voiceOutput));
+  if (!state.voiceOutput) window.TwiggySpeech?.stop();
+});
+$("speech-voice-select").addEventListener("change", (event) => { state.voiceName = event.target.value; localStorage.setItem("tg_voice_name", state.voiceName); });
+$("speech-pause").addEventListener("click", () => {
+  if (window.speechSynthesis?.paused) {
+    window.TwiggySpeech?.resume();
+    $("speech-pause").textContent = "Pause";
+  } else {
+    window.TwiggySpeech?.pause();
+    $("speech-pause").textContent = "Resume";
+  }
+});
+$("speech-stop").addEventListener("click", () => {
+  window.TwiggySpeech?.stop();
+  $("speech-pause").textContent = "Pause";
+});
 $("voice-input").addEventListener("click", toggleVoiceInput);
 refreshSpeechVoices();
 window.speechSynthesis?.addEventListener?.("voiceschanged", refreshSpeechVoices);

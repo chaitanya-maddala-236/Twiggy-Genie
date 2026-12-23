@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from sqlalchemy import select
 
 from app import commerce
@@ -9,6 +10,7 @@ from app.db import Dish, Restaurant, SessionLocal
 from app.groq_agent import handle_groq_chat
 from app.security import resolve_token
 import app.groq_agent as groq_agent
+from app.llm_provider import GroqProvider
 
 
 def _tool_call(name: str, arguments: dict, call_id: str = "call-1") -> dict:
@@ -87,3 +89,119 @@ def test_request_level_allergen_guard_blocks_groq_tool_call(client, user_factory
         blocked = next(call for call in result["tool_calls"] if call["status"] == "blocked")
         assert "allergen" in blocked["detail"]
         assert result["cart"]["items"] == []
+
+
+def test_groq_provider_records_usage_without_logging_or_exposing_credentials(monkeypatch):
+    class Response:
+        status_code = 200
+        def json(self):
+            return {
+                "model": "openai/gpt-oss-20b",
+                "choices": [{"message": {"role": "assistant", "content": "Hello"}}],
+                "usage": {
+                    "prompt_tokens": 120,
+                    "completion_tokens": 35,
+                    "prompt_tokens_details": {"cached_tokens": 20},
+                },
+            }
+
+    monkeypatch.setattr("app.llm_provider.httpx.post", lambda *args, **kwargs: Response())
+    provider = GroqProvider("test-placeholder-do-not-use")
+    assert provider.generate_response([{"role": "user", "content": "hi"}])["content"] == "Hello"
+    usage = provider.usage_snapshot()
+    assert usage == {
+        "provider": "groq",
+        "model": "openai/gpt-oss-20b",
+        "configured_model": "openai/gpt-oss-20b",
+        "request_count": 1,
+        "usage_reported": True,
+        "input_tokens": 120,
+        "cached_input_tokens": 20,
+        "output_tokens": 35,
+        "total_tokens": 155,
+    }
+
+
+def test_live_groq_cost_requires_matching_pricing_and_provider_usage(monkeypatch):
+    from scripts.evaluate_groq import estimate_cost
+
+    pricing = {"model": "openai/gpt-oss-20b", "usd_per_million_tokens": {"input": 0.17, "cached_input": 0.09, "output": 0.36}}
+    assert estimate_cost({"request_count": 0}, pricing) == 0
+    assert estimate_cost({"request_count": 1, "usage_reported": False}, pricing) is None
+    cost = estimate_cost({
+        "request_count": 1,
+        "usage_reported": True,
+        "model": "openai/gpt-oss-20b",
+        "input_tokens": 1000000,
+        "cached_input_tokens": 100000,
+        "output_tokens": 500000,
+    }, pricing)
+    assert cost == 0.342
+    with pytest.raises(RuntimeError, match="No verified pricing snapshot"):
+        estimate_cost({"request_count": 1, "usage_reported": True, "model": "different-model"}, pricing)
+
+
+def test_production_usage_cost_is_null_for_unknown_model_and_uses_dated_snapshot():
+    from app.llm_usage import estimate_cost
+
+    usage = {
+        "request_count": 2,
+        "usage_reported": True,
+        "model": "openai/gpt-oss-20b",
+        "input_tokens": 1000,
+        "cached_input_tokens": 100,
+        "output_tokens": 250,
+    }
+    estimate = estimate_cost(usage)
+    assert estimate["estimated_cost_usd"] == 0.000252
+    assert estimate["pricing_snapshot_date"] == "2026-12-22"
+    assert "console.groq.com/docs/model/openai/gpt-oss-20b" in estimate["pricing_source"]
+    assert estimate_cost({**usage, "model": "different-model"})["estimated_cost_usd"] is None
+
+
+def test_chat_returns_token_usage_and_dated_cost_without_exposing_key(client, user_factory, monkeypatch):
+    from app import main as main_module
+
+    class FakeProvider:
+        model = "openai/gpt-oss-20b"
+        def usage_snapshot(self):
+            return {
+                "provider": "groq",
+                "model": self.model,
+                "configured_model": self.model,
+                "request_count": 1,
+                "usage_reported": True,
+                "input_tokens": 1000,
+                "cached_input_tokens": 100,
+                "output_tokens": 250,
+                "total_tokens": 1250,
+            }
+
+    provider = FakeProvider()
+    monkeypatch.setenv("LLM_PROVIDER", "groq")
+    monkeypatch.setattr(main_module.GroqProvider, "from_environment", classmethod(lambda cls: provider))
+    monkeypatch.setattr(main_module, "handle_groq_chat", lambda *args, **kwargs: {
+        "session_id": "evaluation-session",
+        "text": "Reviewed. Reply yes to place the order.",
+        "tool_calls": [],
+        "cart": {"items": []},
+        "order": None,
+    })
+    headers = user_factory("veg", [], "Bengaluru", 500)
+    response = client.post("/api/chat", headers=headers, json={"message": "find lunch", "language": "hi"})
+    assert response.status_code == 200
+    data = next(line.removeprefix("data: ") for line in response.text.splitlines() if line.startswith("data: ") and "llm_usage" in line)
+    result = json.loads(data)
+    assert result["llm_provider"] == "groq"
+    assert result["llm_usage"]["total_tokens"] == 1250
+    assert result["llm_usage"]["estimated_cost_usd"] == 0.000252
+    assert result["llm_usage"]["pricing_snapshot_date"] == "2026-12-22"
+    assert "gsk_" not in response.text
+
+
+def test_live_groq_evaluation_refuses_to_run_without_a_server_secret(monkeypatch):
+    from scripts.evaluate_groq import run
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="No request was sent"):
+        run(1)

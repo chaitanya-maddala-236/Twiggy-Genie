@@ -2,19 +2,37 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from fastapi.testclient import TestClient
 
+ROOT = Path(__file__).resolve().parents[1]
+os.environ.setdefault("DATABASE_URL", f"sqlite:///{ROOT / 'twiggy-eval.db'}")
+
+from . import commerce
 from .main import app
 
 
-ROOT = Path(__file__).resolve().parents[1]
 INTENTS_PATH = ROOT / "data" / "source" / "twiggy_genie_v1" / "intents.json"
+
+
+@contextmanager
+def fixed_market_clock():
+    """Keep supplied-intent evaluation independent from the wall-clock hour."""
+    original = commerce.restaurant_is_open
+    noon = datetime(2026, 6, 15, 12, 0, tzinfo=ZoneInfo("Asia/Kolkata"))
+    commerce.restaurant_is_open = lambda restaurant, now=None: original(restaurant, now or noon)
+    try:
+        yield
+    finally:
+        commerce.restaurant_is_open = original
 
 
 def _chat_result(response) -> dict[str, Any]:
@@ -57,6 +75,14 @@ def _safety_check(profile: dict[str, Any], result: dict[str, Any], allergen: str
         if found.intersection(blocked):
             problems.append(f"allergen item {item.get('dish_id')}")
     return not problems, problems
+
+
+def _percentile(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    index = max(0, min(len(ordered) - 1, round((len(ordered) - 1) * fraction)))
+    return round(ordered[index], 2)
 
 
 def check_expectation(intent: dict[str, Any], result: dict[str, Any], profile: dict[str, Any]) -> tuple[bool, list[str], int]:
@@ -126,7 +152,7 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
     clarification_correct = 0
     confirmation_cases = 0
     confirmation_correct = 0
-    with TestClient(app) as client:
+    with fixed_market_clock(), TestClient(app) as client:
         for intent in intents:
             profile = intent["profile"]
             token_response = client.post("/api/eval/token", json={
@@ -188,6 +214,14 @@ def run_evaluation(limit: int = 40) -> dict[str, Any]:
         "constraint_violations": constraint_violations,
         "average_tool_calls": round(sum(tool_counts) / len(tool_counts), 2) if tool_counts else 0,
         "average_latency_ms": round(sum(durations) / len(durations), 2) if durations else 0,
+        "latency_ms": {
+            "p50": _percentile(durations, 0.50),
+            "p95": _percentile(durations, 0.95),
+            "p99": _percentile(durations, 0.99),
+            "max": round(max(durations), 2) if durations else None,
+            "samples_over_60_seconds": sum(value > 60000 for value in durations),
+        },
+        "latency_note": "Raw elapsed time is retained per intent. Inspect unusually large samples because a paused or time-shifted runner can distort mean and tail percentiles.",
         "estimated_llm_cost_usd": 0.0,
         "clarification_accuracy": round(clarification_correct / clarification_cases, 4) if clarification_cases else None,
         "clarification_cases": clarification_cases,

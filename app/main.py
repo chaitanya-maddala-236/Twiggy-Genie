@@ -32,6 +32,7 @@ from .agent import handle_chat, localize_hinglish
 from .commerce_provider import get_commerce_provider
 from .groq_agent import handle_groq_chat
 from .llm_provider import GroqProvider, LLMConfigurationError, LLMProviderError, llm_provider_mode, validate_llm_configuration
+from .llm_usage import estimate_cost as estimate_llm_cost
 from .db import ApiToken, Order, OrderStatusEvent, RateLimitBucket, SessionLocal, User, UserProfile, get_session, utc_naive
 from .groups import add_group_item, checkout_group, create_group, get_group, join_group, remove_group_item
 from .mcp_server import mcp, mcp_app, mcp_user_id
@@ -111,7 +112,7 @@ class OrderPreviewRequest(BaseModel):
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     session_id: str | None = None
-    language: Literal["en", "hinglish"] = "en"
+    language: Literal["en", "hi", "hinglish"] = "en"
 
 
 class GroupCreateRequest(BaseModel):
@@ -528,7 +529,8 @@ def chat(payload: ChatRequest, request: Request, user: Annotated[User, Depends(c
     try:
         if provider_mode == "groq":
             try:
-                result = handle_groq_chat(db, user.id, payload.message, payload.session_id, language=payload.language, provider=GroqProvider.from_environment())
+                groq_provider = GroqProvider.from_environment()
+                result = handle_groq_chat(db, user.id, payload.message, payload.session_id, language=payload.language, provider=groq_provider)
             except LLMConfigurationError as error:
                 logger.error("LLM request blocked by configuration [%s]: %s", error.code, error.message)
                 return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
@@ -536,6 +538,19 @@ def chat(payload: ChatRequest, request: Request, user: Annotated[User, Depends(c
                 logger.error("Configured LLM request failed [%s]: %s", error.code, error.message)
                 return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": error.message}})
             result["llm_provider"] = "groq"
+            result["llm_usage"] = groq_provider.usage_snapshot()
+            result["llm_usage"].update(estimate_llm_cost(result["llm_usage"]))
+            usage = result["llm_usage"]
+            logger.info(
+                "groq_usage model=%s requests=%s input_tokens=%s cached_input_tokens=%s output_tokens=%s estimated_cost_usd=%s pricing_snapshot_date=%s",
+                usage.get("model"),
+                usage.get("request_count"),
+                usage.get("input_tokens"),
+                usage.get("cached_input_tokens"),
+                usage.get("output_tokens"),
+                usage.get("estimated_cost_usd"),
+                usage.get("pricing_snapshot_date"),
+            )
         else:
             result = handle_chat(db, user.id, payload.message, payload.session_id, language=payload.language)
             result["llm_provider"] = "local_deterministic"

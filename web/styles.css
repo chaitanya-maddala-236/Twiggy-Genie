@@ -120,6 +120,15 @@ h1 { font-size: clamp(38px, 5vw, 58px); line-height: .98; letter-spacing: -.065e
 .composer-tools { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .composer-hints { color: #8396ad; font: 10px var(--mono); white-space: nowrap; }
 .voice-capability-note { margin-top: 7px; color: #cba779; font: 10px/1.5 var(--mono); }
+.speech-settings { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin-top: 8px; color: #8396ad; font: 10px var(--mono); }
+.speech-settings select, .speech-settings button { min-height: 25px; border: 1px solid #2a3b50; border-radius: 4px; background: #0c1320; color: #b8c7d8; font: 10px var(--mono); padding: 0 7px; }
+.speech-settings button { cursor: pointer; }
+.speech-settings button:disabled { opacity: .48; cursor: default; }
+.speech-settings .voice-output-label { display: inline-flex; }
+.message-actions { display: flex; gap: 6px; margin-top: 6px; }
+.message-actions[hidden] { display: none; }
+.message-actions button { min-height: 27px; border: 1px solid rgba(0,217,245,.2); border-radius: 4px; padding: 3px 8px; color: #9eabbc; background: rgba(0,217,245,.035); font: 10px var(--mono); cursor: pointer; }
+.message-actions button:hover, .message-actions button:focus-visible { border-color: rgba(0,217,245,.58); color: #e5f8ff; }
 .recovery-button { margin: 8px 0 0; border: 1px solid rgba(0,217,245,.28); border-radius: 5px; padding: 7px 10px; background: rgba(0,217,245,.05); color: #a9d9e2; font: 10px var(--mono); cursor: pointer; }
 .recovery-button:hover:not(:disabled) { border-color: rgba(0,217,245,.65); color: #e5fbff; }
 .recovery-button:disabled { opacity: .55; cursor: wait; }
@@ -283,7 +292,7 @@ h1 { font-size: clamp(38px, 5vw, 58px); line-height: .98; letter-spacing: -.065e
   .topbar-status { display: none; }
   .mobile-cart-button { margin-left: auto; }
   .welcome-copy { font-size: 12px; }
-  .composer-hints, .voice-output-label, .language-label { display: none; }
+  .composer-hints, .language-label { display: none; }
   .composer-footer { justify-content: flex-end; }
   .message { max-width: 95%; }
   .modal-card { padding: 22px 18px; }
