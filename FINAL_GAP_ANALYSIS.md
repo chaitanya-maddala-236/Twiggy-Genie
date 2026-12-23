@@ -2,11 +2,15 @@
 
 This register separates working features from operational work that still needs credentials, recipients, or a verified staging branch. It does not call the project fully production-ready without those proofs. Twiggy Genie uses the seeded local commerce provider and simulated fulfillment. It does not claim live Swiggy/Zomato inventory, checkout, payment, courier dispatch, or delivery synchronization.
 
+## Latest verification snapshot
+
+Commit `bfd3f94` is on `main`. [GitHub Actions run #24](https://github.com/chaitanya-maddala-236/Twiggy-Genie/actions/runs/51255721378) passed both the application checks and disposable PostgreSQL backup/restore job. The deployed landing page, `/health`, and `/ready` returned HTTP 200. The deployed Speech Manager and app JavaScript matched the committed files. HTTP and automated checks do not replace manual keyboard, screen-reader, zoom, or high-contrast verification.
+
 ## Status summary
 
 | Category | Status | Evidence | Remaining limitation |
 | --- | --- | --- | --- |
-| Core commerce and MCP product | Implemented and previously deployed | Existing auth, API, MCP, ordering and lifecycle tests; deployment is at https://twiggy-genie-pi.vercel.app/ | Re-run hosted checks after the current code changes are pushed |
+| Core commerce and MCP product | Implemented and deployed, HTTP checked | Existing auth, API, MCP, ordering and lifecycle tests; GitHub Actions run #24; `/`, `/health`, and `/ready` returned HTTP 200 at https://twiggy-genie-pi.vercel.app/ | No full production ordering or manual assistive-technology journey was performed in this update |
 | Groq credential security | Outstanding P0 | Server-side Groq configuration and error handling exist | A replacement key is not configured or verified here. Treat any key previously exposed in chat as compromised |
 | Encrypted backups | Code implemented, operation inactive | AES-GCM backup format, checksum, CI restore, daily workflow and 35-day artifact retention | BACKUP_ENABLED, source DB URL, encryption key and live restore rehearsal are not configured |
 | External monitoring | Code implemented, operation inactive | Uptime workflow and Slack-compatible alert workflow | No webhook recipient is configured or delivery verified. Vercel runtime logs are not monitored |
