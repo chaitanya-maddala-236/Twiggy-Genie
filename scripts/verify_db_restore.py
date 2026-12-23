@@ -16,6 +16,11 @@ from pathlib import Path
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.engine import URL, make_url
 
+# Running this file directly puts ``scripts/`` first on sys.path. Add the
+# repository root so the shared backup codec imports consistently on Linux,
+# Windows, and through the module entry point.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 from scripts.db_backup import decrypt_file, is_encrypted_backup
 
 
