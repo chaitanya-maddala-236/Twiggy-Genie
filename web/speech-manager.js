@@ -5,6 +5,50 @@
 
   const localeFor = (language) => language === "hi" || language === "hinglish" ? "hi-IN" : "en-IN";
 
+  function normalizeForSpeech(value) {
+    let text = String(value || "")
+      .replace(/```[\s\S]*?```/g, " ")
+      .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+      .replace(/\[(?:\d+|source)\]/gi, " ")
+      .replace(/https?:\/\/\S+/g, " ")
+      .replace(/\p{Extended_Pictographic}/gu, " ")
+      .replace(/[\u200D\uFE0F]/g, "")
+      .replace(/^\s{0,3}#{1,6}\s*/gm, "")
+      .replace(/^\s*(?:[-*+•]|\d+[.)])\s+/gm, "")
+      .replace(/`([^`]+)`/g, "$1")
+      .replace(/[\*_~]/g, "")
+      .replace(/\r?\n+/g, ". ");
+
+    const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    text = text
+      .replace(/₹\s*([\d,]+(?:\.\d+)?)\s*[-–—]\s*₹?\s*([\d,]+(?:\.\d+)?)/g, "$1 to $2 rupees")
+      .replace(/₹\s*([\d,]+(?:\.\d+)?)/g, "$1 rupees")
+      .replace(/\b(\d{4})-(0?[1-9]|1[0-2])-(0?[1-9]|[12]\d|3[01])\b/g, (_, year, month, day) => `${Number(day)} ${monthNames[Number(month) - 1]} ${year}`)
+      .replace(/(\d)[-–—](?=\d)/g, "$1 to ")
+      .replace(/--+/g, ", ")
+      .replace(/[—–]/g, ", ")
+      .replace(/\s+-\s+/g, ", ")
+      .replace(/([\p{L}])-([\p{L}])/gu, "$1 $2")
+      .replace(/([\p{L}\d])-(?=[\p{L}\d])/gu, "$1 ")
+      .replace(/(^|\s)-(?=\d)/g, "$1minus ")
+      .replace(/-/g, " ")
+      .replace(/\b(\d{1,2}):(\d{2})(\s*(?:a\.?m\.?|p\.?m\.?))?/gi, "$1 $2$3")
+      .replace(/\bMCP\b/gi, "M C P")
+      .replace(/\bAPI\b/gi, "A P I")
+      .replace(/\bLLM\b/gi, "L L M")
+      .replace(/&/g, " and ")
+      .replace(/\.{2,}/g, ".")
+      .replace(/[|:;]/g, ", ")
+      .replace(/[“”]/g, '"')
+      .replace(/[‘’]/g, "'")
+      .replace(/\s+([,.!?])/g, "$1")
+      .replace(/([,!?])\1+/g, "$1")
+      .replace(/\s+/g, " ")
+      .trim();
+    return text;
+  }
+
   class BrowserTTSProvider {
     constructor() {
       this.synthesis = global.speechSynthesis || null;
@@ -26,9 +70,11 @@
       if (!languageVoices.length) return null;
       const femaleHints = /female|woman|swara|kalpana|heera|raveena|aditi|priya|veena|sangeeta|neerja|leela|manjula|shreya|kavya/i;
       const maleHints = /male|man|hemant|ravi|aditya|rahul|arjun|guy/i;
+      const naturalHints = /natural|neural|online|premium|enhanced/i;
       const score = (voice) => {
         let value = String(voice.lang || "").toLowerCase().startsWith(locale) ? 80 : 0;
         if (/^(hi|en)-in(?:-|$)/i.test(voice.lang || "")) value += 25;
+        if (naturalHints.test(voice.name || "")) value += 35;
         if (femaleHints.test(voice.name || "")) value += 100;
         if (maleHints.test(voice.name || "")) value -= 100;
         return value;
@@ -38,7 +84,7 @@
     }
 
     split(text) {
-      const cleaned = String(text || "").replace(/\s+/g, " ").trim();
+      const cleaned = normalizeForSpeech(text);
       if (!cleaned) return [];
       const pieces = cleaned.match(/[^.!?।]+[.!?।]*|[^.!?।]+$/g) || [cleaned];
       return pieces.map((piece) => piece.trim()).filter(Boolean);
@@ -67,8 +113,8 @@
       const voice = this.preferredVoice(next.language, next.voiceName);
       utterance.lang = voice?.lang || localeFor(next.language);
       if (voice) utterance.voice = voice;
-      utterance.rate = 0.96;
-      utterance.pitch = 1.08;
+      utterance.rate = next.language === "hi" || next.language === "hinglish" ? 0.96 : 0.98;
+      utterance.pitch = 1.02;
       utterance.volume = 1;
       this.current = utterance;
       const finished = () => {
@@ -136,7 +182,7 @@
 
     voices() { return this.tts.voices(); }
     enqueue(text, { language = "en", voiceName = "auto", id } = {}) {
-      const fingerprint = id || `${language}:${String(text).trim().toLowerCase()}`;
+      const fingerprint = id || `${language}:${normalizeForSpeech(text).toLowerCase()}`;
       const now = Date.now();
       for (const [key, timestamp] of this.spokenIds) if (now - timestamp > 120000) this.spokenIds.delete(key);
       if (this.spokenIds.has(fingerprint)) return false;

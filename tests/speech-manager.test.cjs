@@ -86,3 +86,32 @@ test("Hindi speech input uses hi-IN and forwards the transcript to the caller", 
   env.manager.stopListening();
   assert.equal(recognition.stopped, true);
 });
+
+test("prepares natural speech without reading markdown, URLs, or hyphen dashes aloud", () => {
+  const env = makeSpeechManager();
+  assert.equal(env.manager.enqueue("**Update** [menu](https://example.com) — use step-by-step or 3-5 minutes.", { language: "hinglish", id: "clean-1" }), true);
+  assert.equal(env.spoken[0].text, "Update menu, use step by step or 3 to 5 minutes.");
+  assert.equal(env.spoken[0].rate, 0.96);
+  assert.equal(env.spoken[0].pitch, 1.02);
+});
+
+test("speaks prices and dash-separated ranges as words", () => {
+  const env = makeSpeechManager();
+  env.manager.enqueue("Please check 3–5 items — step-by-step, not item--item. Price ₹250–₹300.", { language: "en", id: "clean-2" });
+  assert.equal(env.spoken[0].text, "Please check 3 to 5 items, step by step, not item, item.");
+  env.current().onend();
+  assert.equal(env.spoken[1].text, "Price 250 to 300 rupees.");
+  assert.equal(env.spoken[1].rate, 0.98);
+});
+
+test("keeps spoken time readable and skips decorative emoji", () => {
+  const env = makeSpeechManager();
+  env.manager.enqueue("✨ Your order arrives at 8:30 PM — enjoy!", { language: "en", id: "clean-3" });
+  assert.equal(env.spoken[0].text, "Your order arrives at 8 30 PM, enjoy!");
+});
+
+test("removes hyphens from identifiers and speaks ISO dates naturally", () => {
+  const env = makeSpeechManager();
+  env.manager.enqueue("Ticket TG-1234 arrives 2026-12-23.", { language: "en", id: "clean-4" });
+  assert.equal(env.spoken[0].text, "Ticket TG 1234 arrives 23 December 2026.");
+});

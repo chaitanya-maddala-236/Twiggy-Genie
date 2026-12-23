@@ -124,6 +124,7 @@ h1 { font-size: clamp(38px, 5vw, 58px); line-height: .98; letter-spacing: -.065e
 .speech-settings select, .speech-settings button { min-height: 25px; border: 1px solid #2a3b50; border-radius: 4px; background: #0c1320; color: #b8c7d8; font: 10px var(--mono); padding: 0 7px; }
 .speech-settings button { cursor: pointer; }
 .speech-settings button:disabled { opacity: .48; cursor: default; }
+.speech-settings #speech-preview { border-color: rgba(244,166,91,.3); color: #e7bd93; }
 .speech-settings .voice-output-label { display: inline-flex; }
 .message-actions { display: flex; gap: 6px; margin-top: 6px; }
 .message-actions[hidden] { display: none; }

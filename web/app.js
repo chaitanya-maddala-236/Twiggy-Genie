@@ -879,6 +879,7 @@ function updateVoiceCapabilityNotice() {
   if (!voiceRecognitionAvailable()) unavailable.push("Voice input is unavailable in this browser.");
   if (!window.speechSynthesis) unavailable.push("Spoken replies are unavailable in this browser.");
   const note = $("voice-capability-note");
+  $("speech-preview").disabled = !window.speechSynthesis;
   $("speech-pause").disabled = !window.speechSynthesis;
   $("speech-stop").disabled = !window.speechSynthesis;
   note.textContent = unavailable.length ? `${unavailable.join(" ")} You can still type. Voice language follows the language selector.` : "";
@@ -1352,6 +1353,14 @@ $("voice-output").addEventListener("change", (event) => {
   if (!state.voiceOutput) window.TwiggySpeech?.stop();
 });
 $("speech-voice-select").addEventListener("change", (event) => { state.voiceName = event.target.value; localStorage.setItem("tg_voice_name", state.voiceName); });
+$("speech-preview").addEventListener("click", () => {
+  const samples = {
+    en: "Hi, I’m Genie. Tell me what you’re craving, and I’ll help you find something delicious.",
+    hi: "नमस्ते! मैं Genie हूँ। बताइए, आज क्या खाने का मन है?",
+    hinglish: "Namaste! Main Genie hoon. Bataiye, aaj kya khane ka mann hai?",
+  };
+  window.TwiggySpeech?.playNow(samples[state.language] || samples.en, { language: state.language, voiceName: state.voiceName });
+});
 $("speech-pause").addEventListener("click", () => {
   if (window.speechSynthesis?.paused) {
     window.TwiggySpeech?.resume();
