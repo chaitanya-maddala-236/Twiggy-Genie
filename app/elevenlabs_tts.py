@@ -9,7 +9,7 @@ from urllib.parse import quote
 import httpx
 
 
-DEFAULT_VOICE_ID = "1BK71v7U93MC0DdzoHhj"  # Aishwarya, a sweet and natural Hindi voice.
+DEFAULT_VOICE_ID = "XrExE9yKIg1WjnnlVkGX"  # Matilda, a pre-made multilingual female voice.
 DEFAULT_MODEL_ID = "eleven_multilingual_v2"
 
 
@@ -107,8 +107,10 @@ class ElevenLabsTTSProvider:
         except httpx.HTTPError as error:
             raise TTSProviderError("TTS_UPSTREAM_UNAVAILABLE", "ElevenLabs could not be reached right now.", 502) from error
 
-        if response.status_code == 401 or response.status_code == 403:
-            raise TTSProviderError("TTS_AUTH_FAILED", "The ElevenLabs key or voice permission was rejected.", 502)
+        if response.status_code == 401:
+            raise TTSProviderError("TTS_AUTH_FAILED", "The ElevenLabs server key was rejected.", 502)
+        if response.status_code == 403:
+            raise TTSProviderError("TTS_PERMISSION_DENIED", "The ElevenLabs key or selected voice is not permitted.", 502)
         if response.status_code == 429:
             raise TTSProviderError("TTS_RATE_LIMITED", "ElevenLabs is temporarily rate-limiting voice generation.", 503)
         if not 200 <= response.status_code < 300:

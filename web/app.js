@@ -873,7 +873,7 @@ function refreshSpeechVoices() {
   const select = $("speech-voice-select");
   if (!select || !window.TwiggySpeech) return [];
   const voices = window.TwiggySpeech.voices();
-  const options = [new Option("Indian female · ElevenLabs", "elevenlabs"), new Option("Auto · device voice", "auto")];
+  const options = [new Option("Warm female · ElevenLabs", "elevenlabs"), new Option("Auto · device voice", "auto")];
   for (const voice of voices) options.push(new Option(`${voice.name} · ${voice.lang}`, `${voice.name}::${voice.lang}`));
   select.replaceChildren(...options);
   select.value = options.some((option) => option.value === state.voiceName) ? state.voiceName : "auto";
