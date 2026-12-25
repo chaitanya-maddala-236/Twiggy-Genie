@@ -132,7 +132,7 @@ python -m compileall -q app tests scripts
 python -m app.evaluation --limit 40 --out reports/evaluation.json
 ```
 
-Latest deterministic local run, 2026-12-23
+Latest deterministic local run, 2026-12-25
 
 Latest verification: 87 Python tests passed, 2 PostgreSQL-only tests skipped on this SQLite workspace, and 8 Node Speech Manager tests passed. Swiggy OAuth, fail-closed production gates, read-only tool allowlisting, token encryption, refresh, and disconnect are covered with mocked upstream responses. CI runs the PostgreSQL concurrency and encrypted restore checks against its disposable PostgreSQL service.
 
@@ -142,14 +142,14 @@ Latest verification: 87 Python tests passed, 2 PostgreSQL-only tests skipped on 
 | Task success | 100% |
 | Constraint violations | 0 |
 | Average tool calls | 12.1 |
-| Average chat request latency | 708,965.71 ms, distorted by one runner outlier |
-| Median / P95 chat latency | 3,863.78 ms / 6,935.19 ms |
-| P99 / maximum chat latency | 28,228,682.27 ms, one outlier |
+| Average chat request latency | 2,194 ms |
+| P50 / P95 / P99 chat latency | 2,560 ms / 4,487 ms / 4,802 ms |
+| Maximum chat latency | 4,802 ms |
 | Estimated LLM cost | $0.0000 |
 | Clarification accuracy | 100% across 6 expected cases |
 | Confirmation compliance | 100% across 7 expected cases |
 
-Latency is local TestClient timing through the first-party authenticated MCP protocol bridge. One sample reported roughly 7.8 hours although the run completed in minutes, so the arithmetic mean and P99 are unreliable for normal latency. The raw per-intent value is retained. Cost is zero because the reproducible eval runs in explicit `LLM_PROVIDER=local` mode and makes no LLM requests. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
+Latency is local TestClient timing through the first-party authenticated MCP protocol bridge, not production latency. This 40-intent rerun had no samples over 60 seconds. Cost is zero because the reproducible eval runs in explicit `LLM_PROVIDER=local` mode and makes no LLM requests. This run is a baseline, not a hosted-service benchmark. The detailed per-intent report is in [reports/evaluation.json](reports/evaluation.json).
 
 Live Groq evaluation is separate. After configuring a replacement server-side key, refresh the dated model price snapshot and run the evaluator using a disposable database:
 

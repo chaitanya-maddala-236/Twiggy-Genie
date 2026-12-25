@@ -4,7 +4,7 @@ This register separates working features from operational work that still needs 
 
 ## Latest verification snapshot
 
-Commit `bfd3f94` is on `main`. [GitHub Actions run #24](https://github.com/chaitanya-maddala-236/Twiggy-Genie/actions/runs/51255721378) passed both the application checks and disposable PostgreSQL backup/restore job. The deployed landing page, `/health`, and `/ready` returned HTTP 200. The deployed Speech Manager and app JavaScript matched the committed files. HTTP and automated checks do not replace manual keyboard, screen-reader, zoom, or high-contrast verification.
+Commit `3648688` is on `main`. GitHub Actions CI passed for that commit. On 2026-12-25, the deployed landing page, `/health`, and `/ready` returned HTTP 200, and the deployed Speech Manager and app JavaScript matched the local files by SHA-256. The current local run passed 87 Python tests with 2 PostgreSQL-only skips, all 8 Speech Manager tests, and all 40 sample intents with no safety or constraint violations. The local official MCP client smoke test completed search, menu, cart, preview, place, track, and cancel. HTTP and automated checks do not replace manual keyboard, screen-reader, zoom, high-contrast, microphone, or device-specific voice verification.
 
 ## Status summary
 
@@ -18,7 +18,7 @@ Commit `bfd3f94` is on `main`. [GitHub Actions run #24](https://github.com/chait
 | Neon concurrency | Benchmark ready, unrun | Disposable PostgreSQL CI tests and staging benchmark script | No verified Neon staging branch connection or measured p50/p95/p99 result |
 | Accessibility | Baseline with gaps | Automated markup/palette checks and prior focused manual audit | Deployed keyboard flow after voice changes, screen reader, 200%/400% zoom, high contrast and reduced-motion checks remain |
 | Groq evaluation and costs | Instrumentation and runner implemented, live run pending | Provider token usage snapshot, separate 40-intent Groq evaluator and dated pricing snapshot | Requires replacement key. No actual Groq accuracy or cost report exists. Production token usage is not durably aggregated |
-| Speech Manager | Implemented baseline, device testing pending | Browser TTS/STT adapters, language choices, voice selection, playback controls, queue, cancellation and deduplication | Native browser voice availability varies. Hindi generation in deterministic local mode is limited |
+| Speech Manager | Implemented baseline, device testing pending | Browser TTS/STT adapters, language choices, voice selection, playback controls, queue, cancellation and deduplication | Native browser voice availability varies. ElevenLabs TTS is not connected or verified. Hindi generation in deterministic local mode is limited |
 | Partner delivery integrations | External access blocked | TwiggyLocalProvider is functional; provider interfaces preserve extension points | Authorized Swiggy/Zomato partner API access is required |
 
 ## Work completed in this update
