@@ -178,6 +178,13 @@
       this.tts = new BrowserTTSProvider();
       this.stt = new BrowserSTTProvider();
       this.spokenIds = new Map();
+      this.remoteQueue = [];
+      this.remoteAudio = null;
+      this.remoteObjectUrl = null;
+      this.remoteGeneration = 0;
+      this.remoteBusy = false;
+      this.onFallback = null;
+      this.getAuthToken = null;
     }
 
     voices() { return this.tts.voices(); }
@@ -187,35 +194,82 @@
       for (const [key, timestamp] of this.spokenIds) if (now - timestamp > 120000) this.spokenIds.delete(key);
       if (this.spokenIds.has(fingerprint)) return false;
       this.spokenIds.set(fingerprint, now);
+      if (voiceName === "elevenlabs") {
+        this.remoteQueue.push({ text, language, id: fingerprint });
+        this._drainRemote();
+        return true;
+      }
       return this.tts.enqueue(text, language, voiceName, fingerprint);
     }
-    playNow(text, options = {}) { return this.tts.playNow(text, options.language || "en", options.voiceName || "auto"); }
+    playNow(text, options = {}) {
+      this.stop();
+      const voiceName = options.voiceName || "elevenlabs";
+      if (voiceName === "elevenlabs") {
+        this.remoteQueue.push({ text, language: options.language || "en", id: `replay-${Date.now()}` });
+        this._drainRemote();
+        return true;
+      }
+      return this.tts.playNow(text, options.language || "en", voiceName);
+    }
+
+    async _drainRemote() {
+      if (this.remoteBusy || !this.remoteQueue.length) return;
+      const item = this.remoteQueue.shift();
+      const generation = this.remoteGeneration;
+      this.remoteBusy = true;
+      const cleaned = normalizeForSpeech(item.text);
+      try {
+        const headers = { "Content-Type": "application/json" };
+        const token = this.getAuthToken?.();
+        if (token) headers.Authorization = `Bearer ${token}`;
+        const response = await global.fetch("/api/voice/speech", {
+          method: "POST",
+          headers,
+          credentials: "same-origin",
+          body: JSON.stringify({ text: cleaned }),
+        });
+        if (!response.ok) throw new Error("voice generation unavailable");
+        const blob = await response.blob();
+        if (generation !== this.remoteGeneration) return;
+        const objectUrl = global.URL.createObjectURL(blob);
+        const audio = new global.Audio(objectUrl);
+        this.remoteAudio = audio;
+        this.remoteObjectUrl = objectUrl;
+        await new Promise((resolve, reject) => {
+          audio.onended = resolve;
+          audio.onerror = () => reject(new Error("audio playback failed"));
+          Promise.resolve(audio.play()).catch(reject);
+        });
+      } catch (_) {
+        if (generation === this.remoteGeneration) {
+          this.onFallback?.();
+          this.tts.enqueue(cleaned, item.language, "auto", item.id);
+          for (const queued of this.remoteQueue) this.tts.enqueue(normalizeForSpeech(queued.text), queued.language, "auto", queued.id);
+          this.remoteQueue = [];
+        }
+      } finally {
+        if (generation === this.remoteGeneration) {
+          if (this.remoteObjectUrl) global.URL.revokeObjectURL(this.remoteObjectUrl);
+          this.remoteObjectUrl = null;
+          this.remoteAudio = null;
+          this.remoteBusy = false;
+          this._drainRemote();
+        }
+      }
+    }
+
     beginStream({ language = "en", voiceName = "auto", id = "" } = {}) {
       const streamId = id || `speech-stream-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       let buffer = "";
-      let sequence = 0;
       let closed = false;
-      const submit = (text) => {
-        if (text.trim()) this.enqueue(text.trim(), { language, voiceName, id: `${streamId}:${sequence++}` });
-      };
       return {
         append: (fragment) => {
           if (closed || !fragment) return;
           buffer += String(fragment);
-          const complete = buffer.match(/[\s\S]+?[.!?।](?:\s|$)/g) || [];
-          const consumed = complete.reduce((total, part) => total + part.length, 0);
-          for (const part of complete) submit(part);
-          buffer = buffer.slice(consumed);
-          while (buffer.length > 180) {
-            const boundary = buffer.lastIndexOf(" ", 180);
-            if (boundary < 80) break;
-            submit(buffer.slice(0, boundary));
-            buffer = buffer.slice(boundary + 1);
-          }
         },
         finish: () => {
           if (closed) return;
-          submit(buffer);
+          if (buffer.trim()) this.enqueue(buffer.trim(), { language, voiceName, id: streamId });
           buffer = "";
           closed = true;
         },
@@ -227,9 +281,26 @@
         },
       };
     }
-    pause() { this.tts.pause(); }
-    resume() { this.tts.resume(); }
-    stop() { this.tts.stop(); }
+    pause() {
+      if (this.remoteAudio && !this.remoteAudio.paused) this.remoteAudio.pause();
+      else this.tts.pause();
+    }
+    resume() {
+      if (this.remoteAudio?.paused) this.remoteAudio.play().catch(() => this.onFallback?.());
+      else this.tts.resume();
+    }
+    isPaused() { return Boolean(this.remoteAudio?.paused || this.tts.synthesis?.paused); }
+    stop() {
+      this.remoteGeneration += 1;
+      this.remoteQueue = [];
+      this.remoteBusy = false;
+      this.remoteAudio?.pause?.();
+      if (this.remoteAudio) this.remoteAudio.src = "";
+      if (this.remoteObjectUrl) global.URL.revokeObjectURL(this.remoteObjectUrl);
+      this.remoteAudio = null;
+      this.remoteObjectUrl = null;
+      this.tts.stop();
+    }
     listening() { return Boolean(this.stt.recognition); }
     startListening(language, handlers) { return this.stt.start(language, handlers); }
     stopListening() { this.stt.stop(); }

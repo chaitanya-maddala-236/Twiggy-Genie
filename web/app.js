@@ -5,7 +5,8 @@ const state = {
   authMode: "login",
   language: localStorage.getItem("tg_language") || "en",
   voiceOutput: localStorage.getItem("tg_voice_output") !== "false",
-  voiceName: localStorage.getItem("tg_voice_name") || "auto",
+  voiceName: localStorage.getItem("tg_voice_name") && localStorage.getItem("tg_voice_name") !== "auto"
+    ? localStorage.getItem("tg_voice_name") : "elevenlabs",
   currentGroup: null,
   lastOrderStatuses: new Map(),
   eventController: null,
@@ -54,6 +55,11 @@ function toast(message) {
   toast.timer = setTimeout(() => element.classList.remove("show"), 2600);
 }
 
+if (window.TwiggySpeech) {
+  window.TwiggySpeech.getAuthToken = () => state.token;
+  window.TwiggySpeech.onFallback = () => toast("ElevenLabs voice is unavailable right now. Using your device voice instead.");
+}
+
 function createMessage(role, text = "") {
   const list = $("message-list");
   $("welcome-block").hidden = true;
@@ -69,7 +75,7 @@ function createMessage(role, text = "") {
   if (role === "assistant") {
     const controls = document.createElement("div");
     controls.className = "message-actions";
-    controls.hidden = !String(text || "").trim() || !window.speechSynthesis;
+    controls.hidden = !String(text || "").trim() || !window.TwiggySpeech;
     const listen = document.createElement("button");
     listen.type = "button";
     listen.textContent = "Listen";
@@ -84,7 +90,7 @@ function createMessage(role, text = "") {
     pause.textContent = "Pause";
     pause.setAttribute("aria-label", "Pause or resume this spoken reply");
     pause.addEventListener("click", () => {
-      if (window.speechSynthesis?.paused) { window.TwiggySpeech?.resume(); pause.textContent = "Pause"; }
+      if (window.TwiggySpeech?.isPaused()) { window.TwiggySpeech?.resume(); pause.textContent = "Pause"; }
       else { window.TwiggySpeech?.pause(); pause.textContent = "Resume"; }
     });
     const stop = document.createElement("button");
@@ -867,7 +873,7 @@ function refreshSpeechVoices() {
   const select = $("speech-voice-select");
   if (!select || !window.TwiggySpeech) return [];
   const voices = window.TwiggySpeech.voices();
-  const options = [new Option("Auto · Indian voice", "auto")];
+  const options = [new Option("Indian female · ElevenLabs", "elevenlabs"), new Option("Auto · device voice", "auto")];
   for (const voice of voices) options.push(new Option(`${voice.name} · ${voice.lang}`, `${voice.name}::${voice.lang}`));
   select.replaceChildren(...options);
   select.value = options.some((option) => option.value === state.voiceName) ? state.voiceName : "auto";
@@ -877,12 +883,11 @@ function refreshSpeechVoices() {
 function updateVoiceCapabilityNotice() {
   const unavailable = [];
   if (!voiceRecognitionAvailable()) unavailable.push("Voice input is unavailable in this browser.");
-  if (!window.speechSynthesis) unavailable.push("Spoken replies are unavailable in this browser.");
   const note = $("voice-capability-note");
-  $("speech-preview").disabled = !window.speechSynthesis;
-  $("speech-pause").disabled = !window.speechSynthesis;
-  $("speech-stop").disabled = !window.speechSynthesis;
-  note.textContent = unavailable.length ? `${unavailable.join(" ")} You can still type. Voice language follows the language selector.` : "";
+  $("speech-preview").disabled = !window.TwiggySpeech;
+  $("speech-pause").disabled = !window.TwiggySpeech;
+  $("speech-stop").disabled = !window.TwiggySpeech;
+  note.textContent = unavailable.length ? `${unavailable.join(" ")} You can still type. Spoken replies use ElevenLabs when available, with a device voice as fallback.` : "Spoken replies use ElevenLabs when available, with a device voice as fallback.";
   note.hidden = unavailable.length === 0;
 }
 function speak(text, id = "") {
@@ -1362,7 +1367,7 @@ $("speech-preview").addEventListener("click", () => {
   window.TwiggySpeech?.playNow(samples[state.language] || samples.en, { language: state.language, voiceName: state.voiceName });
 });
 $("speech-pause").addEventListener("click", () => {
-  if (window.speechSynthesis?.paused) {
+  if (window.TwiggySpeech?.isPaused()) {
     window.TwiggySpeech?.resume();
     $("speech-pause").textContent = "Pause";
   } else {

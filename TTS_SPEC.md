@@ -2,30 +2,31 @@
 
 ## Status
 
-Implemented as a browser-native speech module, with device-dependent availability and voice quality.
+Implemented with an authenticated server-side ElevenLabs TTS provider and browser-native speech recognition and fallback.
 
-web/speech-manager.js provides reusable browser TTS and STT adapters. It keeps audio and transcript handling in the browser. A transcript is sent to the application only when the user submits it through the existing chat composer.
+web/speech-manager.js provides ElevenLabs audio playback and browser TTS/STT adapters. The API key remains in the server environment. Assistant text is sent to the authenticated speech endpoint only when voice output is enabled or the user selects Listen. A voice transcript is sent to chat only when the user submits it through the existing composer.
 
 ## Capabilities
 
-- Browser TTS with an auto-ranked Indian voice and user-selectable installed voices
+- ElevenLabs TTS with a sweet Indian female voice and English, Hindi, and Hinglish support
+- Browser TTS fallback and user-selectable installed voices
 - A voice preview control so users can hear the selected voice before relying on it
 - Speech cleanup for markdown, links, emoji, currency, number ranges and repeated hyphen/dash punctuation
-- Mild conversational rate and pitch settings with an Indian female/natural-voice preference when a matching installed voice is available
+- Warm, expressive ElevenLabs voice settings with an Indian female browser fallback where available
 - Browser STT through SpeechRecognition or webkitSpeechRecognition
 - English en-IN, Hindi hi-IN, and Hinglish recognition/output language choices
-- Sentence-sized queued playback, message-level Listen/Pause/Resume/Stop, and composer-level stop controls
+- Message-level Listen/Pause/Resume/Stop and composer-level stop controls
 - Stale audio cancellation on a new chat request, duplicate automatic speech suppression, and speech queue interruption for manual replay
 - Backend-confirmed order-status updates are eligible for spoken announcements
 - Voice does not call place_order or bypass the separate preview and explicit confirmation checks
-- If the browser lacks TTS or STT, typed chat remains available and the capability note explains the limitation
+- If ElevenLabs is unavailable, device TTS is used as fallback. If browser STT is unavailable, typed chat remains available and the capability note explains the limitation
 
 ## Browser and language boundary
 
-Speech uses browser-provided voices, not a server-rendered Indian female voice. The app prefers an Indian locale and names commonly associated with female voices when available, while showing a voice picker and preview. Its speech preparation removes formatting symbols and converts dash-separated ranges and prices into spoken words. Playback rate and pitch are kept close to the voice's natural defaults. Voice identity, language quality, and dictation accuracy still vary by OS, browser, installed voices, and microphone permission. A device without a natural Indian voice may still sound synthetic.
+ElevenLabs uses the configured `ELEVENLABS_VOICE_ID` and `eleven_multilingual_v2` model. The key is never exposed in static assets or returned to the client. The API call has a bounded timeout and per-user rate limit. The endpoint rejects oversized input and returns a clear configuration or upstream error rather than reporting fake success. Text cleanup removes formatting symbols and converts dash-separated ranges and prices into spoken words. Device voice identity and dictation accuracy still vary by browser, OS, installed voices, and microphone permission.
 
 The Groq agent is instructed to answer in Hindi or Hinglish when selected. The deterministic local chat path still uses English-first response templates, so its Hindi speech recognition is more useful for common normalized food phrases than for full Hindi conversation. Do not describe local mode as full natural Hindi generation.
 
 ## Acceptance evidence
 
-Static automated tests verify language options, accessible control names, provider presence, cancellation, deduplication, speech cleanup and punctuation handling. JavaScript syntax is checked in CI. Manual playback, microphone, browser voice selection, and screen-reader checks remain device-specific.
+Static and mocked API tests verify the server-side key boundary, missing-key errors, provider timeouts, audio-only success responses, accessible controls, cancellation, deduplication, and punctuation cleanup. JavaScript syntax is checked in CI. Live audio quality, microphone behavior, and screen-reader checks remain device-specific.

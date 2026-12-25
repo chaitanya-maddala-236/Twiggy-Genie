@@ -40,6 +40,7 @@ from .seed import initialize_catalog
 from .security import create_user, issue_token, resolve_token, token_digest, verify_password
 from .rate_limit import RateLimitExceeded, consume as consume_rate_limit
 from . import swiggy_connector
+from .elevenlabs_tts import ElevenLabsTTSProvider, TTSConfigurationError, TTSProviderError
 
 
 WEB_DIR = ROOT / "web"
@@ -114,6 +115,10 @@ class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     session_id: str | None = None
     language: Literal["en", "hi", "hinglish"] = "en"
+
+
+class SpeechRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2400)
 
 
 class GroupCreateRequest(BaseModel):
@@ -663,6 +668,29 @@ def chat(payload: ChatRequest, request: Request, user: Annotated[User, Depends(c
         yield f"event: done\ndata: {json.dumps(result, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+
+@app.post("/api/voice/speech")
+def voice_speech(payload: SpeechRequest, user: Annotated[User, Depends(current_user)], db: Annotated[Session, Depends(get_session)]):
+    """Generate one authenticated, bounded voice reply using the server-only ElevenLabs key."""
+    try:
+        provider = ElevenLabsTTSProvider.from_environment()
+    except TTSConfigurationError as error:
+        logger.error("Voice request blocked by configuration [%s]: %s", error.code, error)
+        return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": str(error)}})
+    try:
+        consume_rate_limit(db, "tts-user", user.id, 30)
+        audio = provider.synthesize(payload.text)
+    except RateLimitExceeded as error:
+        return _rate_limited_response(error)
+    except TTSProviderError as error:
+        logger.warning("ElevenLabs voice request failed [%s] status=%s", error.code, error.status_code)
+        return JSONResponse(status_code=error.status_code, content={"error": {"code": error.code, "message": str(error)}})
+    return Response(
+        content=audio,
+        media_type="audio/mpeg",
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"},
+    )
 
 
 @app.get("/api/events/orders")

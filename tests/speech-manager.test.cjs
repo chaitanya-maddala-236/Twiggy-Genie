@@ -4,12 +4,14 @@ const path = require("node:path");
 const test = require("node:test");
 const vm = require("node:vm");
 
-function makeSpeechManager() {
+function makeSpeechManager(overrides = {}) {
   const spoken = [];
   let cancelCount = 0;
   let paused = false;
   let current = null;
   const recognitionInstances = [];
+  const remoteCalls = [];
+  const audioSources = [];
   class Utterance {
     constructor(text) { this.text = text; }
   }
@@ -31,10 +33,21 @@ function makeSpeechManager() {
     pause() { if (this.speaking) paused = true; },
     resume() { paused = false; },
   };
-  const window = { speechSynthesis: synthesis, SpeechRecognition: Recognition };
+  class Audio {
+    constructor(source) { this.src = source; this.paused = false; audioSources.push(source); }
+    play() { this.paused = false; setTimeout(() => this.onended?.(), 0); return Promise.resolve(); }
+    pause() { this.paused = true; }
+  }
+  const window = {
+    speechSynthesis: synthesis,
+    SpeechRecognition: Recognition,
+    fetch: overrides.fetch || (async (...args) => { remoteCalls.push(args); throw new Error("not configured"); }),
+    URL: { createObjectURL: () => "blob:elevenlabs-audio", revokeObjectURL: () => {} },
+    Audio,
+  };
   const script = fs.readFileSync(path.join(__dirname, "..", "web", "speech-manager.js"), "utf8");
   vm.runInNewContext(script, { window, SpeechSynthesisUtterance: Utterance, Date, Math });
-  return { manager: window.TwiggySpeech, spoken, recognitionInstances, synthesis, cancelCount: () => cancelCount, current: () => current };
+  return { manager: window.TwiggySpeech, spoken, recognitionInstances, synthesis, remoteCalls, audioSources, cancelCount: () => cancelCount, current: () => current };
 }
 
 test("queues sentences in order and selects an installed Indian voice", () => {
@@ -114,4 +127,37 @@ test("removes hyphens from identifiers and speaks ISO dates naturally", () => {
   const env = makeSpeechManager();
   env.manager.enqueue("Ticket TG-1234 arrives 2026-12-23.", { language: "en", id: "clean-4" });
   assert.equal(env.spoken[0].text, "Ticket TG 1234 arrives 23 December 2026.");
+});
+
+test("ElevenLabs speaks the completed reply through the authenticated server endpoint", async () => {
+  const calls = [];
+  const env = makeSpeechManager({
+    fetch: async (...args) => {
+      calls.push(args);
+      return { ok: true, blob: async () => ({ type: "audio/mpeg" }) };
+    },
+  });
+  env.manager.getAuthToken = () => "session-token";
+  const stream = env.manager.beginStream({ language: "hinglish", voiceName: "elevenlabs", id: "remote-1" });
+  stream.append("Aapka order ready hai. ");
+  assert.equal(calls.length, 0);
+  stream.finish();
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], "/api/voice/speech");
+  assert.equal(calls[0][1].headers.Authorization, "Bearer session-token");
+  assert.equal(calls[0][1].credentials, "same-origin");
+  assert.deepEqual(JSON.parse(calls[0][1].body), { text: "Aapka order ready hai." });
+  assert.deepEqual(env.audioSources, ["blob:elevenlabs-audio"]);
+});
+
+test("ElevenLabs failure announces fallback and uses a device voice", async () => {
+  const env = makeSpeechManager({ fetch: async () => ({ ok: false, status: 503 }) });
+  let fallbackCount = 0;
+  env.manager.onFallback = () => { fallbackCount += 1; };
+  env.manager.enqueue("Hello from Genie.", { language: "en", voiceName: "elevenlabs", id: "fallback-1" });
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(fallbackCount, 1);
+  assert.equal(env.spoken[0].text, "Hello from Genie.");
+  assert.equal(env.spoken[0].voice.name, "Indian English Female");
 });
