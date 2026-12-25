@@ -11,7 +11,7 @@ Twiggy Genie is a working local food-ordering prototype with a cyberpunk chat UI
 - Streaming chat and concise, user-facing search summaries, multi-turn clarification and cart edits, and a backend preview/confirmation gate
 - Server-side diet, allergen, local opening-hours, cart-ownership, price, high-value preview, confirmation-expiry, idempotent retry and stale-snapshot checks
 - Order lifecycle worker and SSE updates
-- Speech Manager with server-side ElevenLabs Indian female speech, browser voice fallback, browser speech recognition, English/Hindi/Hinglish language choice, message Listen/Pause/Stop controls, stale-output cancellation, and duplicate auto-speech suppression
+- Speech Manager with server-side ElevenLabs multilingual female speech, browser voice fallback, browser speech recognition, English/Hindi/Hinglish language choice, message Listen/Pause/Stop controls, stale-output cancellation, and duplicate auto-speech suppression
 - Meal-aware discovery for breakfast, lunch, and dinner, with clearer handling when an exact dish is not present in the local catalog
 - Up to three distinct, profile-eligible dish alternatives with a safe choose-instead flow that revalidates the pick and refreshes the order preview
 - Story-driven, cyberpunk interface with a warm Genie character, crave-to-delivery journey rail, illustrated dish categories, order previews, and delivery art tied to actual order status
@@ -82,7 +82,7 @@ If `LLM_PROVIDER=groq` and the key is absent, the API returns a clear configurat
 
 ## ElevenLabs voice replies
 
-Set `ELEVENLABS_API_KEY` only in a backend secret store. The key needs Text to Speech access. `ELEVENLABS_VOICE_ID` defaults to the selected Indian female voice and `ELEVENLABS_MODEL` defaults to `eleven_multilingual_v2`. In Vercel, add the key as a Production Secret and redeploy. Voice replies call the authenticated `/api/voice/speech` endpoint only when Speak replies is enabled or the user selects Listen. The key is never sent to browser code. Each account is limited to 30 speech requests per minute, request text is bounded to 2,400 characters, and provider failures trigger a visible browser voice fallback.
+Set `ELEVENLABS_API_KEY` only in a backend secret store. The key needs Text to Speech access. `ELEVENLABS_VOICE_ID` defaults to Matilda, the warm multilingual pre-made voice available to this account, and `ELEVENLABS_MODEL` defaults to `eleven_multilingual_v2`. The account's free API access does not include Indian Voice Library voices, so ElevenLabs cannot guarantee an Indian accent. In Vercel, add the key as a Production Secret and redeploy. Voice replies call the authenticated `/api/voice/speech` endpoint only when Speak replies is enabled or the user selects Listen. The key is never sent to browser code. Each account is limited to 30 speech requests per minute, request text is bounded to 2,400 characters, and provider failures trigger a visible browser voice fallback.
 
 Diet, profile allergen and current-request candidate checks run before cart additions. Menu descriptions are excluded from model context. Checkout requires an expiring server-side preview and a separate explicit yes. A cart above ₹2,000 also requires backend approval before preview creation. Exact rules are in [BUSINESS_RULES.md](BUSINESS_RULES.md).
 
