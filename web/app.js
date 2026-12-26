@@ -85,20 +85,7 @@ function createMessage(role, text = "") {
       window.TwiggySpeech?.playNow(bubble.textContent, { language: state.language, voiceName: state.voiceName });
       $("speech-pause").textContent = "Pause";
     });
-    const pause = document.createElement("button");
-    pause.type = "button";
-    pause.textContent = "Pause";
-    pause.setAttribute("aria-label", "Pause or resume this spoken reply");
-    pause.addEventListener("click", () => {
-      if (window.TwiggySpeech?.isPaused()) { window.TwiggySpeech?.resume(); pause.textContent = "Pause"; }
-      else { window.TwiggySpeech?.pause(); pause.textContent = "Resume"; }
-    });
-    const stop = document.createElement("button");
-    stop.type = "button";
-    stop.textContent = "Stop";
-    stop.setAttribute("aria-label", "Stop spoken reply");
-    stop.addEventListener("click", () => { window.TwiggySpeech?.stop(); pause.textContent = "Pause"; });
-    controls.append(listen, pause, stop);
+    controls.append(listen);
     wrapper.append(controls);
   }
   list.append(wrapper);
@@ -131,7 +118,7 @@ function appendToolTrace(wrapper, calls) {
       ? `Genie ne ${menusChecked} restaurant menus check karke aapke liye match dhoonda.`
       : `Genie checked ${menusChecked} restaurant menus for your match.`;
   } else if (completed.some((call) => call.tool === "search_restaurants")) {
-    copy.textContent = state.language === "hinglish" ? "Genie aas-paas ke restaurants dekh raha hai." : "Genie is looking through nearby restaurants.";
+    copy.textContent = state.language === "hinglish" ? "Aas-paas ke restaurant check complete." : "Nearby restaurant search complete.";
   } else if (completed.some((call) => call.tool === "preview_order")) {
     copy.textContent = state.language === "hinglish" ? "Aapka order preview taiyaar hai." : "Your order preview is ready.";
   } else if (completed.some((call) => call.tool === "track_order")) {
@@ -226,6 +213,40 @@ function appendAlternatives(wrapper, alternatives) {
       sendChat(`choose option ${index + 1} instead`);
     });
     list.append(button);
+  });
+  if (!list.childElementCount) return;
+  section.append(heading, list);
+  wrapper.append(section);
+}
+
+function appendClosedCatalogOptions(wrapper, options) {
+  if (!options?.length) return;
+  const section = document.createElement("section");
+  section.className = "closed-catalog-options";
+  section.setAttribute("aria-label", "Matching menu items from restaurants that are closed");
+  const heading = document.createElement("div");
+  heading.className = "closed-catalog-heading";
+  const title = document.createElement("strong");
+  title.textContent = "MATCHING MENU ITEMS";
+  const status = document.createElement("span");
+  status.textContent = "CLOSED NOW";
+  heading.append(title, status);
+  const list = document.createElement("div");
+  list.className = "closed-catalog-list";
+  list.setAttribute("role", "list");
+  options.forEach((option) => {
+    if (!option?.dish || !option?.restaurant) return;
+    const item = document.createElement("article");
+    item.className = "closed-catalog-item";
+    item.setAttribute("role", "listitem");
+    const name = document.createElement("strong");
+    name.textContent = option.dish.name;
+    const details = document.createElement("span");
+    details.textContent = `${option.restaurant.name} · ${money(option.dish.price_rupees)}`;
+    const hours = document.createElement("small");
+    hours.textContent = option.restaurant.availability_label || "Closed now";
+    item.append(name, details, hours);
+    list.append(item);
   });
   if (!list.childElementCount) return;
   section.append(heading, list);
@@ -756,6 +777,7 @@ async function sendChat(message, { hideUserMessage = false } = {}) {
       appendRecommendation(wrapper, finalResult.recommendation);
       appendToolTrace(wrapper, finalResult.tool_calls || toolCalls);
       appendAlternatives(wrapper, finalResult.alternatives);
+      appendClosedCatalogOptions(wrapper, finalResult.catalog_options);
       if (finalResult.preview) appendPreview(wrapper, finalResult.preview, "chat");
       if (finalResult.order) appendOrderCard(wrapper, finalResult.order);
       else if (finalResult.recommendation) setJourneyStage("choice");

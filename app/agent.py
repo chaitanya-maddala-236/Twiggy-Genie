@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 from mcp.server.fastmcp.exceptions import ToolError
 
@@ -333,14 +333,161 @@ def _first_order_preview(db: Session, user_id: str, conversation: Conversation, 
 
 
 def _recommendation_payload(dish: Dish, restaurant: Restaurant, eta: int) -> dict[str, Any]:
+    is_open = commerce.restaurant_is_open(restaurant)
     return {
         "dish": {"id": dish.id, "name": dish.name, "price_rupees": dish.price_rupees, "veg_type": dish.veg_type, "jain_friendly": dish.jain_friendly, "allergens": dish.allergens or [], "spice_level": dish.spice_level, "prep_minutes": dish.prep_minutes, "rating": dish.rating},
-        "restaurant": {"id": restaurant.id, "name": restaurant.name, "cuisine": restaurant.cuisine, "rating": restaurant.rating, "eta_minutes": eta, "is_open": restaurant.is_open},
+        "restaurant": {"id": restaurant.id, "name": restaurant.name, "cuisine": restaurant.cuisine, "rating": restaurant.rating, "eta_minutes": eta, "is_open": is_open},
     }
 
 
 def _base_dish_name(name: str) -> str:
     return re.sub(r"\s+\((?:combo|large|regular|special|premium)\)$", "", name, flags=re.I).strip().lower()
+
+
+def _is_catalog_options_question(text: str) -> bool:
+    return bool(re.search(r"\b(?:options?|choices?|alternatives?|what\s+do\s+you\s+have|what\s+(?:is|isn't)\s+available)\b", text, re.I))
+
+
+def _catalog_tokens_match(db: Session, city: str, tokens: set[str]) -> bool:
+    if not tokens:
+        return False
+    token_conditions = [Dish.name.ilike(f"%{token}%") for token in tokens]
+    matching_dish_id = db.scalar(
+        select(Dish.id).join(Restaurant, Restaurant.id == Dish.restaurant_id)
+        .where(Restaurant.city.ilike(city), or_(*token_conditions)).limit(1)
+    )
+    return matching_dish_id is not None
+
+
+def _closed_catalog_options(
+    db: Session,
+    user_id: str,
+    profile: UserProfile,
+    *,
+    lower: str,
+    cuisine: str | None,
+    tokens: set[str],
+    diet: str,
+    allergens: set[str],
+    unknown_allergens: set[str],
+    quantity: int,
+    budget: int,
+    has_budget: bool,
+    max_eta: int | None,
+    min_spice: int | None,
+    max_spice: int | None,
+    meal: str | None,
+    tool_log: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Find safe catalog matches at venues closed by their listed hours, without ordering them."""
+    if max_eta is not None:
+        return []
+    if tokens and not _catalog_tokens_match(db, profile.city, tokens):
+        return []
+    effective_budget = min(profile.budget_rupees, budget) if has_budget else profile.budget_rupees
+    restaurant_result = _invoke_tool(
+        user_id,
+        mcp_search_restaurants,
+        city=profile.city,
+        cuisine=cuisine,
+        max_total=max(1, effective_budget // max(1, quantity)),
+        open_now=False,
+        limit=50,
+    )
+    _call(tool_log, "search_restaurants", f"Checked {profile.city} catalog for restaurants closed right now")
+    restaurant_ids = {row["id"] for row in restaurant_result.get("restaurants", [])}
+    rows = db.scalars(select(Restaurant).where(Restaurant.id.in_(restaurant_ids), Restaurant.city.ilike(profile.city))).all() if restaurant_ids else []
+    requested_restaurant = next((restaurant for restaurant in rows if restaurant.name.lower() in lower), None)
+    closed_rows = [
+        restaurant for restaurant in rows
+        if restaurant.is_open and not commerce.restaurant_is_open(restaurant)
+        and (not cuisine or cuisine.lower() in restaurant.cuisine.lower())
+        and (requested_restaurant is None or restaurant.id == requested_restaurant.id)
+    ]
+    if not closed_rows:
+        return []
+
+    candidates: list[tuple[float, Dish, Restaurant]] = []
+    for restaurant in closed_rows:
+        menu = _invoke_tool(user_id, mcp_get_menu, restaurant.id, limit=100)
+        _call(tool_log, "get_menu", f"Checked {restaurant.name}'s menu for later availability")
+        for row in menu.get("dishes", []):
+            dish = db.get(Dish, row["id"])
+            if dish is None or not _candidate_is_allowed(profile, dish, diet, allergens, unknown_allergens):
+                continue
+            name_words = set(re.findall(r"[a-z]+", dish.name.lower()))
+            if tokens and not tokens.intersection(name_words):
+                continue
+            if meal == "breakfast" and not _dish_matches_meal(dish.name, meal):
+                continue
+            if min_spice is not None and dish.spice_level < min_spice:
+                continue
+            if max_spice is not None and dish.spice_level > max_spice:
+                continue
+            if dish.price_rupees * quantity > effective_budget:
+                continue
+            score = dish.rating + restaurant.rating * 0.25
+            score += len(tokens.intersection(name_words)) * 3
+            if meal and _dish_matches_meal(dish.name, meal):
+                score += 8
+            candidates.append((score, dish, restaurant))
+
+    candidates.sort(key=lambda candidate: candidate[0], reverse=True)
+    options: list[dict[str, Any]] = []
+    seen_names: set[str] = set()
+    for _, dish, restaurant in candidates:
+        base_name = _base_dish_name(dish.name)
+        if base_name in seen_names:
+            continue
+        seen_names.add(base_name)
+        option = _recommendation_payload(dish, restaurant, 0)
+        option["restaurant"]["eta_minutes"] = None
+        option["restaurant"]["is_open"] = False
+        option["restaurant"]["open_hours"] = restaurant.open_hours or None
+        option["restaurant"]["availability_label"] = f"Closed now · hours {restaurant.open_hours}" if restaurant.open_hours else "Closed now"
+        options.append(option)
+        if len(options) >= 3:
+            break
+    return options
+
+
+def _closed_catalog_message(city: str, options: list[dict[str, Any]], language: str = "en") -> str:
+    if language == "hinglish":
+        intro = f"{city} ke catalog mein ye matching dishes mile, lekin restaurants abhi band hain. Open hone tak main inhe cart mein add nahi kar sakta."
+        closing = "Kya main abhi open kisi aur restaurant mein search karun?"
+    else:
+        intro = f"I found these matches in the {city} menu data, but the restaurants are closed right now. I can't add them until one opens."
+        closing = "Would you like me to search for something open now?"
+    lines = [
+        f"{index}. {option['dish']['name']} — {option['restaurant']['name']} · ₹{option['dish']['price_rupees']} · {option['restaurant']['availability_label']}"
+        for index, option in enumerate(options, start=1)
+    ]
+    return "\n".join([intro, *lines, closing])
+
+
+def _closed_catalog_result(
+    db: Session,
+    user_id: str,
+    conversation: Conversation,
+    state: dict[str, Any],
+    profile: UserProfile,
+    options: list[dict[str, Any]],
+    tool_log: list[dict[str, Any]],
+    language: str = "en",
+) -> dict[str, Any]:
+    state["pending_closed_menu_options"] = options
+    state.pop("pending_alternative_choices", None)
+    conversation.state = state
+    db.commit()
+    return {
+        "session_id": conversation.id,
+        "text": _closed_catalog_message(profile.city, options, language),
+        "tool_calls": tool_log,
+        "catalog_options": options,
+        "cart": _invoke_tool(user_id, mcp_view_cart),
+        "order": None,
+        "clarification_required": True,
+    }
 
 
 def handle_chat(db: Session, user_id: str, message: str, session_id: str | None = None, language: str = "en") -> dict[str, Any]:
@@ -475,6 +622,24 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
     state.pop("pending_high_value_request", None)
     state.pop("pending_high_value_cart", None)
 
+    pending_closed_options = state.get("pending_closed_menu_options")
+    if pending_closed_options and _is_catalog_options_question(lower):
+        return _closed_catalog_result(db, user_id, conversation, state, profile, pending_closed_options, log, language)
+    if pending_closed_options and re.fullmatch(r"(?:choose|pick|select)\s+option\s+\d+(?:\s+instead)?", lower):
+        return {
+            "session_id": conversation.id,
+            "text": "Those menu matches are from restaurants that are closed right now, so I can't add one to your cart. Ask me to check again when they open, or tell me another dish to find somewhere open.",
+            "tool_calls": log,
+            "catalog_options": pending_closed_options,
+            "cart": _invoke_tool(user_id, mcp_view_cart),
+            "order": None,
+            "clarification_required": True,
+        }
+    if pending_closed_options:
+        state.pop("pending_closed_menu_options", None)
+        conversation.state = state
+        db.commit()
+
     if lower in {"track", "track my order", "where is my order", "order status"} and state.get("last_order_id"):
         _call(log, "track_order", f"Looking up {state['last_order_id']}")
         order = _invoke_tool(user_id, mcp_track_order, state["last_order_id"])
@@ -576,6 +741,14 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
     if cuisine:
         restaurant_rows = [r for r in restaurant_rows if cuisine.lower() in r.cuisine.lower()]
     if not restaurant_rows:
+        closed_options = _closed_catalog_options(
+            db, user_id, profile, lower=lower, cuisine=cuisine, tokens=tokens, diet=diet,
+            allergens=allergens, unknown_allergens=unknown_allergens, quantity=quantity,
+            budget=budget, has_budget=has_budget, max_eta=max_eta, min_spice=min_spice,
+            max_spice=max_spice, meal=meal, tool_log=log,
+        )
+        if closed_options:
+            return _closed_catalog_result(db, user_id, conversation, state, profile, closed_options, log, language)
         return {"session_id": conversation.id, "text": f"I couldn't find an open {cuisine or ''} restaurant in {profile.city}. Want to try another cuisine or city?", "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
 
     candidates: list[tuple[float, Dish, Restaurant, int]] = []
@@ -632,6 +805,14 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
                 if matching_tokens.intersection(set(re.findall(r"[a-z]+", candidate[1].name.lower())))
             ]
         else:
+            closed_options = _closed_catalog_options(
+                db, user_id, profile, lower=lower, cuisine=cuisine, tokens=tokens, diet=diet,
+                allergens=allergens, unknown_allergens=unknown_allergens, quantity=quantity,
+                budget=budget, has_budget=has_budget, max_eta=max_eta, min_spice=min_spice,
+                max_spice=max_spice, meal=meal, tool_log=log,
+            )
+            if closed_options:
+                return _closed_catalog_result(db, user_id, conversation, state, profile, closed_options, log, language)
             response = "I couldn't find that exact dish in the currently open menus. I haven't added a different item. Would you like a similar dish from the available menu?"
             if meal == "breakfast":
                 response = "I couldn't find that exact breakfast dish in the currently open menus. I haven't added a different item. Would you like another available breakfast option?"
@@ -640,6 +821,14 @@ def handle_chat(db: Session, user_id: str, message: str, session_id: str | None 
             return {"session_id": conversation.id, "text": response, "tool_calls": log, "cart": _invoke_tool(user_id, mcp_view_cart), "order": None, "clarification_required": True}
 
     if not candidates:
+        closed_options = _closed_catalog_options(
+            db, user_id, profile, lower=lower, cuisine=cuisine, tokens=tokens, diet=diet,
+            allergens=allergens, unknown_allergens=unknown_allergens, quantity=quantity,
+            budget=budget, has_budget=has_budget, max_eta=max_eta, min_spice=min_spice,
+            max_spice=max_spice, meal=meal, tool_log=log,
+        )
+        if closed_options:
+            return _closed_catalog_result(db, user_id, conversation, state, profile, closed_options, log, language)
         hint = "a breakfast option within your profile and budget" if meal == "breakfast" else "your allergy and diet restrictions" if allergens or diet in {"veg", "jain", "eggetarian"} else "the requested price or delivery-time limit"
         response = f"I couldn't find a verified match within {hint}. I won't add an unverified dish. Would you like me to broaden the search or offer a different dish?"
         conversation.state = state

@@ -27,7 +27,7 @@
         <button class="nav-action active" id="new-chat" type="button"><span class="nav-icon" aria-hidden="true">＋</span> New conversation</button>
         <div class="nav-section-label">YOUR SPACE</div>
         <button class="nav-item" id="orders-button" type="button"><span class="nav-icon" aria-hidden="true">◷</span> Order history</button>
-        <button class="nav-item" id="profile-button" type="button"><span class="nav-icon" aria-hidden="true">◈</span> Preferences</button>
+        <button class="nav-item" id="profile-button" type="button"><span class="nav-icon" aria-hidden="true">◈</span> Settings</button>
       </nav>
       <div class="sidebar-spacer"></div>
       <div class="profile-card" id="profile-card">
@@ -90,14 +90,6 @@
               <button class="send-button" id="send-button" type="submit" disabled><span>Send request</span><span class="send-arrow">↗</span></button>
             </div>
             <div class="voice-capability-note" id="voice-capability-note" role="status" aria-live="polite" hidden></div>
-              <div class="speech-settings">
-                <label class="voice-output-label" title="Uses a warm ElevenLabs voice with device voice fallback"><input type="checkbox" id="voice-output" /> Speak replies</label>
-                <label for="speech-voice-select">Spoken voice</label>
-                <select id="speech-voice-select" aria-label="Select spoken voice"><option value="auto">Auto · device voice</option></select>
-                <button id="speech-preview" type="button" aria-label="Preview the selected spoken voice">Preview voice</button>
-                <button id="speech-pause" type="button" aria-label="Pause or resume spoken reply">Pause</button>
-                <button id="speech-stop" type="button" aria-label="Stop spoken reply">Stop</button>
-              </div>
           </form>
           <div class="composer-note">Genie checks every item before it reaches your cart. Orders are placed only after your confirmation.</div>
         </div>
@@ -161,8 +153,8 @@
   <div class="modal-backdrop" id="profile-modal" hidden>
     <section class="modal-card compact-modal" role="dialog" aria-modal="true" aria-labelledby="profile-title">
       <button class="modal-close" data-close-modal type="button" aria-label="Close">×</button>
-      <div class="eyebrow"><span class="eyebrow-line"></span> YOUR SAFETY PROFILE</div>
-      <h2 id="profile-title">Preferences</h2>
+      <div class="eyebrow"><span class="eyebrow-line"></span> PROFILE &amp; VOICE</div>
+      <h2 id="profile-title">Settings</h2>
       <div class="profile-summary" id="profile-summary"></div>
       <form class="profile-edit-form" id="profile-edit-form" hidden>
         <label>City<select name="city"><option>Bengaluru</option><option>Mumbai</option><option>Delhi</option><option>Hyderabad</option><option>Chennai</option><option>Pune</option></select></label>
@@ -175,6 +167,21 @@
         <p class="form-hint">Your street address is used for delivery. Optional device coordinates improve ETA estimates and are sent only to Twiggy's backend.</p>
         <button class="preview-button" type="submit"><span>Save preferences</span><span>↗</span></button>
       </form>
+      <section class="voice-preferences" aria-labelledby="voice-preferences-title">
+        <div class="eyebrow"><span class="eyebrow-line"></span> GENIE VOICE</div>
+        <h3 id="voice-preferences-title">Speech settings</h3>
+        <p class="form-hint">Choose spoken replies and preview the voice here. The microphone button stays in chat for quick voice input.</p>
+        <div class="speech-settings">
+          <label class="voice-output-label" title="Uses the warm multilingual ElevenLabs voice with device voice fallback"><input type="checkbox" id="voice-output" /> Speak replies automatically</label>
+          <label for="speech-voice-select">Spoken voice</label>
+          <select id="speech-voice-select" aria-label="Select spoken voice"><option value="auto">Auto · device voice</option></select>
+          <div class="speech-control-row">
+            <button id="speech-preview" type="button" aria-label="Preview the selected spoken voice">Preview voice</button>
+            <button id="speech-pause" type="button" aria-label="Pause or resume spoken reply">Pause</button>
+            <button id="speech-stop" type="button" aria-label="Stop spoken reply">Stop</button>
+          </div>
+        </div>
+      </section>
       <section class="swiggy-connection" aria-labelledby="swiggy-title">
         <div class="eyebrow"><span class="eyebrow-line"></span> SWIGGY FOOD MCP · BROWSE PREVIEW</div>
         <h3 id="swiggy-title">Swiggy Food MCP</h3>

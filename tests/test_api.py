@@ -332,6 +332,31 @@ def test_unavailable_specific_dish_does_not_turn_into_a_random_recommendation(cl
     assert "I haven't added a different item" in result["text"]
 
 
+def test_chat_shows_real_menu_matches_when_restaurants_are_closed(client, user_factory, monkeypatch):
+    headers = user_factory("veg", [], "Bengaluru", 500)
+    monkeypatch.setattr(commerce, "restaurant_is_open", lambda restaurant, now=None: False)
+
+    response = client.post("/api/chat", headers=headers, json={"message": "dosa"})
+    result = _chat_result(response)
+    assert response.status_code == 200
+    assert result["catalog_options"]
+    assert all(option["restaurant"]["is_open"] is False for option in result["catalog_options"])
+    assert any("dosa" in option["dish"]["name"].lower() for option in result["catalog_options"])
+    assert all(option["dish"]["price_rupees"] <= 500 for option in result["catalog_options"])
+    assert "closed right now" in result["text"].lower()
+    assert "10:00-23:00" in result["text"]
+    assert result["cart"]["items"] == []
+
+    followup = client.post("/api/chat", headers=headers, json={
+        "message": "what do you have in the options",
+        "session_id": result["session_id"],
+    })
+    options_reply = _chat_result(followup)
+    assert options_reply["catalog_options"] == result["catalog_options"]
+    assert any("dosa" in option["dish"]["name"].lower() for option in options_reply["catalog_options"])
+    assert options_reply["cart"]["items"] == []
+
+
 def test_chat_does_not_search_a_city_that_differs_from_delivery_profile(client, user_factory):
     headers = user_factory("veg", [], "Bengaluru", 800)
     response = client.post("/api/chat", headers=headers, json={"message": "Find a dosa in Mumbai"})

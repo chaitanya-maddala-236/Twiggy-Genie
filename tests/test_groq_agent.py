@@ -66,6 +66,24 @@ def test_groq_tool_caller_previews_then_waits_for_yes(client, user_factory, monk
         assert placed["order"]["status"] == "PLACED"
 
 
+def test_groq_closed_restaurant_search_returns_seeded_menu_options(client, user_factory, monkeypatch):
+    headers = user_factory("veg", [], "Bengaluru", 500)
+    monkeypatch.setattr(commerce, "restaurant_is_open", lambda restaurant, now=None: False)
+    monkeypatch.setattr(groq_agent, "_request_groq", lambda *args, **kwargs: pytest.fail("Closed catalog response should use verified menu data directly"))
+    with SessionLocal() as db:
+        user = resolve_token(db, headers["Authorization"].split(" ", 1)[1])
+        assert user
+        result = handle_groq_chat(db, user.id, "dosa", provider=object())
+        assert result["catalog_options"]
+        assert any("dosa" in option["dish"]["name"].lower() for option in result["catalog_options"])
+        assert all(option["restaurant"]["is_open"] is False for option in result["catalog_options"])
+        assert result["cart"]["items"] == []
+
+        followup = handle_groq_chat(db, user.id, "what do you have in the options", session_id=result["session_id"], provider=object())
+        assert followup["catalog_options"] == result["catalog_options"]
+        assert "closed right now" in followup["text"].lower()
+
+
 def test_request_level_allergen_guard_blocks_groq_tool_call(client, user_factory, monkeypatch):
     monkeypatch.setenv("GROQ_API_KEY", "test-only")
     headers = user_factory("veg", [], "Bengaluru", 1000)

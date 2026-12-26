@@ -72,6 +72,13 @@ def test_speech_controls_have_language_voice_and_message_actions():
     assert 'aria-label="Pause or resume spoken reply"' in html
     assert 'aria-label="Stop spoken reply"' in html
     assert 'aria-label", "Listen to this Genie message"' in js
+    composer = html.split('<form class="composer" id="chat-form">', 1)[1].split("</form>", 1)[0]
+    settings = html.split('<section class="voice-preferences"', 1)[1].split("</section>", 1)[0]
+    assert 'id="voice-output"' not in composer
+    assert 'id="speech-voice-select"' not in composer
+    assert 'id="voice-output"' in settings
+    assert 'id="speech-voice-select"' in settings
+    assert "controls.append(listen);" in js
     assert "new BrowserTTSProvider()" in manager
     assert "new BrowserSTTProvider()" in manager
     assert "this.generation += 1" in manager

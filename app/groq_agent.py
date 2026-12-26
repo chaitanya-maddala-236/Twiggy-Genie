@@ -18,15 +18,22 @@ from .agent import (
     _parse_quantity,
     _set_single_cart_quantity,
     _candidate_is_allowed,
+    _catalog_tokens_match,
     _clear_cart_with_mcp,
+    _closed_catalog_message,
+    _closed_catalog_options,
+    _closed_catalog_result,
     _conversation,
     _effective_diet,
     _parse_budget,
     _parse_eta,
     _cuisine_hint,
+    _is_catalog_options_question,
+    _meal_intent,
     _recommendation_payload,
     _requested_allergens,
     _requested_allergy_risks,
+    _specific_tokens,
     SUPPORTED_CITIES,
     normalize_food_terms,
     normalize_confirmation,
@@ -203,7 +210,6 @@ def handle_groq_chat(
     language: str = "en",
     provider: LLMProvider | None = None,
 ) -> dict[str, Any]:
-    active_provider = provider or GroqProvider.from_environment()
     raw_text = message.strip()
     normalized = normalize_food_terms(normalize_hinglish(raw_text) if language in {"hi", "hinglish"} else raw_text)
     lower = normalized.lower().strip().rstrip(".! ")
@@ -211,9 +217,27 @@ def handle_groq_chat(
     conversation = _conversation(db, user_id, session_id)
     state = dict(conversation.state or {})
     profile = commerce.profile_for(db, user_id)
+    pending_closed_options = state.get("pending_closed_menu_options")
+    if pending_closed_options and _is_catalog_options_question(lower):
+        return _closed_catalog_result(db, user_id, conversation, state, profile, pending_closed_options, [], language)
+    if pending_closed_options and re.fullmatch(r"(?:choose|pick|select)\s+option\s+\d+(?:\s+instead)?", lower):
+        return {
+            "session_id": conversation.id,
+            "text": "Those menu matches are from restaurants that are closed right now, so I can't add one to your cart. Ask me to check again when they open, or tell me another dish to find somewhere open.",
+            "tool_calls": [],
+            "catalog_options": pending_closed_options,
+            "cart": _invoke(user_id, view_cart),
+            "order": None,
+            "clarification_required": True,
+        }
+    if pending_closed_options:
+        state.pop("pending_closed_menu_options", None)
+        conversation.state = state
+        db.commit()
     requested_city = next((city for alias, city in SUPPORTED_CITIES.items() if re.search(rf"\b(?:in|near|around|from|to|deliver(?:y)? to)\s+{re.escape(alias)}\b", lower)), None)
     if requested_city and requested_city.lower() != profile.city.lower():
         return {"session_id": conversation.id, "text": f"Your delivery profile is set to {profile.city}, while you asked for {requested_city}. Update your delivery city in Preferences before I search there.", "tool_calls": [], "cart": _invoke(user_id, view_cart), "order": None, "clarification_required": True}
+    active_provider = provider or GroqProvider.from_environment()
 
     # A yes to the high-value gate authorizes building a preview only. It never
     # authorizes checkout in that same turn.
@@ -337,6 +361,60 @@ def handle_groq_chat(
     side_effect_seen = False
     cart_changed = False
     last_error: Exception | None = None
+
+    tokens = _specific_tokens(normalized)
+    catalog_query = bool(cuisine or _meal_intent(normalized) or _catalog_tokens_match(db, profile.city, tokens))
+    if catalog_query:
+        effective_budget = min(profile.budget_rupees, budget) if has_budget else profile.budget_rupees
+        max_total = max(1, effective_budget // max(1, _parse_quantity(normalized)))
+        open_probe = commerce.search_restaurants(
+            db,
+            user_id,
+            city=profile.city,
+            cuisine=cuisine,
+            max_eta_minutes=max_eta,
+            max_total=max_total,
+            open_now=True,
+            limit=50,
+        )
+        if not open_probe.get("restaurants"):
+            preflight = _invoke(
+                user_id,
+                search_restaurants,
+                city=profile.city,
+                cuisine=cuisine,
+                max_eta_minutes=max_eta,
+                max_total=max_total,
+                open_now=True,
+                limit=50,
+            )
+            tool_log.append({"tool": "search_restaurants", "status": "complete", "detail": f"Found {len(preflight.get('restaurants', []))} open restaurants"})
+            closed_options = _closed_catalog_options(
+                db, user_id, profile, lower=lower, cuisine=cuisine, tokens=tokens,
+                diet=_effective_diet(constraint_text, profile.diet), allergens=requested_allergens,
+                unknown_allergens=unknown_allergens, quantity=_parse_quantity(normalized),
+                budget=budget, has_budget=has_budget, max_eta=max_eta, min_spice=min_spice,
+                max_spice=max_spice, meal=_meal_intent(normalized), tool_log=tool_log,
+            )
+            if closed_options:
+                final_text = _closed_catalog_message(profile.city, closed_options, language)
+                state["pending_closed_menu_options"] = closed_options
+                state["groq_constraint_text"] = constraint_text[-1200:]
+                state["groq_history"] = ((state.get("groq_history") or []) + [
+                    {"role": "user", "content": normalized},
+                    {"role": "assistant", "content": final_text},
+                ])[-12:]
+                conversation.state = state
+                db.commit()
+                return {
+                    "session_id": conversation.id,
+                    "text": final_text,
+                    "tool_calls": tool_log,
+                    "catalog_options": closed_options,
+                    "cart": _invoke(user_id, view_cart),
+                    "order": None,
+                    "clarification_required": True,
+                }
 
     for _ in range(8):
         try:

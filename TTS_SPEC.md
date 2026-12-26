@@ -15,7 +15,7 @@ web/speech-manager.js provides ElevenLabs audio playback and browser TTS/STT ada
 - Warm, expressive ElevenLabs voice settings with an Indian female browser fallback where available
 - Browser STT through SpeechRecognition or webkitSpeechRecognition
 - English en-IN, Hindi hi-IN, and Hinglish recognition/output language choices
-- Message-level Listen/Pause/Resume/Stop and composer-level stop controls
+- Message-level Listen action and Settings-level Pause/Resume/Stop controls
 - Stale audio cancellation on a new chat request, duplicate automatic speech suppression, and speech queue interruption for manual replay
 - Backend-confirmed order-status updates are eligible for spoken announcements
 - Voice does not call place_order or bypass the separate preview and explicit confirmation checks
