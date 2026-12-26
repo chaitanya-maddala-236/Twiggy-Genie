@@ -343,6 +343,7 @@ def test_chat_shows_real_menu_matches_when_restaurants_are_closed(client, user_f
     assert all(option["restaurant"]["is_open"] is False for option in result["catalog_options"])
     assert any("dosa" in option["dish"]["name"].lower() for option in result["catalog_options"])
     assert all(option["dish"]["price_rupees"] <= 500 for option in result["catalog_options"])
+    assert sum(call["tool"] == "get_menu" for call in result["tool_calls"]) <= 5
     assert "closed right now" in result["text"].lower()
     assert "10:00-23:00" in result["text"]
     assert result["cart"]["items"] == []

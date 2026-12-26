@@ -77,6 +77,7 @@ def test_groq_closed_restaurant_search_returns_seeded_menu_options(client, user_
         assert result["catalog_options"]
         assert any("dosa" in option["dish"]["name"].lower() for option in result["catalog_options"])
         assert all(option["restaurant"]["is_open"] is False for option in result["catalog_options"])
+        assert sum(call["tool"] == "get_menu" for call in result["tool_calls"]) <= 5
         assert result["cart"]["items"] == []
 
         followup = handle_groq_chat(db, user.id, "what do you have in the options", session_id=result["session_id"], provider=object())

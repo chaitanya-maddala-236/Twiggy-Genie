@@ -404,6 +404,15 @@ def _closed_catalog_options(
         and (not cuisine or cuisine.lower() in restaurant.cuisine.lower())
         and (requested_restaurant is None or restaurant.id == requested_restaurant.id)
     ]
+    if closed_rows and (tokens or meal):
+        closed_ids = {restaurant.id for restaurant in closed_rows}
+        matching_restaurant_ids = {
+            dish.restaurant_id
+            for dish in db.scalars(select(Dish).where(Dish.restaurant_id.in_(closed_ids))).all()
+            if (not tokens or tokens.intersection(set(re.findall(r"[a-z]+", dish.name.lower()))))
+            and (not meal or _dish_matches_meal(dish.name, meal))
+        }
+        closed_rows = [restaurant for restaurant in closed_rows if restaurant.id in matching_restaurant_ids]
     if not closed_rows:
         return []
 

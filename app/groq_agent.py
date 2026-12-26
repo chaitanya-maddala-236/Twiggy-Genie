@@ -378,17 +378,6 @@ def handle_groq_chat(
             limit=50,
         )
         if not open_probe.get("restaurants"):
-            preflight = _invoke(
-                user_id,
-                search_restaurants,
-                city=profile.city,
-                cuisine=cuisine,
-                max_eta_minutes=max_eta,
-                max_total=max_total,
-                open_now=True,
-                limit=50,
-            )
-            tool_log.append({"tool": "search_restaurants", "status": "complete", "detail": f"Found {len(preflight.get('restaurants', []))} open restaurants"})
             closed_options = _closed_catalog_options(
                 db, user_id, profile, lower=lower, cuisine=cuisine, tokens=tokens,
                 diet=_effective_diet(constraint_text, profile.diet), allergens=requested_allergens,
